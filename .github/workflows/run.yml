@@ -2,11 +2,30 @@ name: run
 on:
   workflow_dispatch:
     inputs:
+      set:
+        description: which encrypted input
+        type: choice
+        options: [sample, main]
+        default: sample
+      mode:
+        description: load = check the download and every hash without the app; main, supplement = drive the app
+        type: choice
+        options: [load, main, supplement]
+        default: load
+      commit:
+        description: app commit, full 40-character id
+        required: true
+      confirm:
+        description: needed to measure the main input (see README)
+        default: ''
       jobs:
         description: number of databases, one job each
         default: '2'
+      spacing:
+        description: seconds between the job starts
+        default: '0'
       cases:
-        description: extra self-test cases, comma separated (off-user, off-private, off-network, fault, bad-hash)
+        description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash)
         default: ''
 permissions:
   contents: read
@@ -16,29 +35,48 @@ jobs:
     timeout-minutes: 5
     outputs:
       list: ${{ steps.plan.outputs.list }}
+      commit: ${{ steps.plan.outputs.commit }}
     steps:
       - id: plan
         name: step-0
         env:
+          SET: ${{ inputs.set }}
+          MODE: ${{ inputs.mode }}
+          COMMIT: ${{ inputs.commit }}
+          CONFIRM: ${{ inputs.confirm }}
           JOBS: ${{ inputs.jobs }}
           CASES: ${{ inputs.cases }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json, os, re, sys
+          part, mode, commit = os.environ["SET"], os.environ["MODE"], os.environ["COMMIT"]
+          cases = [c.strip() for c in os.environ["CASES"].split(",") if c.strip()]
+          def stop(why):
+              print(why, file=sys.stderr)
+              sys.exit(1)
+          if part not in ("sample", "main") or mode not in ("load", "main", "supplement"):
+              stop("unknown set or mode")
+          if not re.fullmatch("[0-9a-f]{40}", commit):
+              stop("the commit must be a full 40-character id")
+          if part == "main" and mode != "load" and os.environ["CONFIRM"] != "MEASURE":
+              stop("a measurement needs the confirmation word; nothing was started")
+          if part == "main" and cases:
+              stop("self-test cases are for the sample set only")
           count = max(0, min(int(os.environ["JOBS"]), 20))
           rows = [{"n": n, "case": "normal", "args": ""} for n in range(1, count + 1)]
           known = {"off-user": "--disable user", "off-private": "--disable private",
                    "off-network": "--disable network", "fault": "--fault", "bad-hash": ""}
-          for case in filter(None, (c.strip() for c in os.environ["CASES"].split(","))):
-              # bad-hash is the third database of the setup: its source names a hash that does not match
+          for case in cases:
+              # bad-hash is the third database of the sample: its source names a hash that does not match
               rows.append({"n": 3 if case == "bad-hash" else 1, "case": case, "args": known[case]})
           print("list=" + json.dumps(rows))
+          print("commit=" + commit)
           PY
   job:
     needs: plan
     name: job-${{ matrix.n }}-${{ matrix.case }}
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.mode == 'load' && 40 || 345 }}
     strategy:
       fail-fast: false
       matrix:
@@ -50,7 +88,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ahmbaioumy/auto-rag
-          ref: 5df2e3c683e4d3edc3e6b3fa7102d89ce51a6e9f
+          ref: ${{ needs.plan.outputs.commit }}
           path: app-src
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -58,8 +96,11 @@ jobs:
           python-version: '3.12'
       - name: step-1
         shell: pwsh
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ((git -C app-src rev-parse HEAD) -ne $env:COMMIT) { throw 'part 0 failed' }
           function Check($part) { if ($LASTEXITCODE) { throw "part $part failed" }; "part $part ok" }
           # No file of the app repo is run here: its files are only read and copied.
           python -I -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt *> $null
@@ -86,13 +127,22 @@ jobs:
           "part 7 ok"
       - name: step-2
         env:
-          JOB_KEY: ${{ secrets.JOB_KEY }}
+          JOB_KEY: ${{ inputs.set == 'main' && secrets.JOB_KEY || secrets.AUX_KEY }}
+          SET: ${{ inputs.set }}
+          MODE: ${{ inputs.mode }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          CONFIRM: ${{ inputs.confirm }}
+          SPACING: ${{ inputs.spacing }}
           JOB_NUMBER: ${{ matrix.n }}
           JOB_ARGS: ${{ matrix.args }}
         shell: pwsh
         run: |
           $more = @($env:JOB_ARGS -split ' ' | Where-Object { $_ })
-          python runner/run.py --input data/input.bin --pubkey data/output.pub --out out --job $env:JOB_NUMBER @more
+          Start-Sleep -Seconds (([int]$env:JOB_NUMBER - 1) * [int]$env:SPACING)
+          if ($env:SET -eq 'main') { $in = 'data/input.bin'; $pub = 'data/output.pub' }
+          else { $in = 'data/sample.bin'; $pub = 'data/sample.pub' }
+          $limit = if ($env:MODE -eq 'load') { 1500 } else { 19800 }
+          python runner/run.py --input $in --pubkey $pub --out out --job $env:JOB_NUMBER --mode $env:MODE --commit $env:COMMIT --max-seconds $limit @more
           exit $LASTEXITCODE
       - name: step-3
         if: always()

@@ -17,6 +17,7 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+import admin_rule
 import fetch
 import practice
 import screens
@@ -95,8 +96,9 @@ def page_text(page):
 
 
 class Driver:
-    def __init__(self, setup, items, app, results, save, progress, fault, updates):
+    def __init__(self, setup, items, app, results, save, progress, fault, updates, daily_after=10):
         self.setup, self.items, self.app, self.updates = setup, items, app, updates
+        self.daily_after, self.due = daily_after, None
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
         self.browser = None
         self.blocked_as = "test_fault"
@@ -154,6 +156,23 @@ class Driver:
             results["build_seconds"] = seconds
             return said
 
+        def links():
+            offered = ui.link_proposals()
+            if offered is None:
+                results["decisions"].append({"what": "table links", "decision": "none offered by the app's pages"})
+                return "none offered"
+            for link in offered:
+                accept, reason = admin_rule.judge(setup["database"], link)
+                results["decisions"].append({"what": "table link", **link, "accepted": accept, "reason": reason})
+                if accept:
+                    ui.accept_link(link)
+            return "%d offered" % len(offered)
+
+        def set_update():
+            ui.nav("nav_update")
+            self.set_daily(ui, self.daily_after)
+            return "daily at " + self.due.strftime("%H:%M")
+
         def confirm():
             proposal = ui.proposals()
             results["proposals"].append({"what": "confirm data", **proposal})
@@ -178,10 +197,14 @@ class Driver:
         step("connect", lambda: ui.connect(setup["name"], setup["database"]))
         step("choose_tables", tables)
         step("build", build)
+        step("table_links", links)
         step("confirm", confirm)
         step("create_role", lambda: ui.create_role(self.role))
         step("create_user", lambda: ui.create_user(self.user_name, self.role, first_password))
         step("rights", rights)
+        if self.updates:
+            results["admin_steps"].append({"step": "choose_ai_model", "ok": False, "detail": "not available"})
+            step("set_update", set_update)
         step("admin_sign_out", ui.log_out)
         page.context.close()
         self.first_password = first_password
@@ -299,7 +322,8 @@ class Driver:
 
     def ask(self, number, item, inject=None):
         """Ask one question in a fresh conversation. A question back is recorded here, not clicked."""
-        row = {"n": number, "id": item["id"], "choices_offered": [], "paths": [], "model_used": "not shown"}
+        row = {"n": item.get("n", number), "id": item.get("id"), "choices_offered": [], "paths": [],
+               "model_used": "not shown"}
         began = time.monotonic()
         if self.ensure_ready(row):
             began = time.monotonic()
@@ -343,17 +367,18 @@ class Driver:
         self.evidence_of(row)
         return row
 
-    def add(self, row, after=False):
-        """`after`: the second round, kept beside the first one."""
-        kept = self.results["items"][row["n"] - 1]
-        if after:
-            kept["after_update"] = row
+    def add(self, row, position, stage=0):
+        """Stage 0 is the start; stages 1 and 2 (after each change set) are kept beside it. The log shows only the
+        place in this job's list and the seconds; the item number stays in the encrypted result."""
+        kept = self.results["items"][position - 1]
+        if stage:
+            kept["stages"]["set%d" % stage] = row
         else:
-            if "after_update" in kept:
-                row["after_update"] = kept["after_update"]
-            self.results["items"][row["n"] - 1] = row
+            if "stages" in kept:
+                row["stages"] = kept["stages"]
+            self.results["items"][position - 1] = row
         self.save()
-        self.progress(row["n"] + (1000 if after else 0), row["seconds"])
+        self.progress(stage * 1000 + position, row["seconds"])
 
     # ---- the update round
     def source_facts(self):
@@ -379,9 +404,16 @@ class Driver:
         finally:
             conn.close()
 
+    def set_daily(self, ui, minutes):
+        due = (dt.datetime.now().astimezone() + dt.timedelta(minutes=minutes)).replace(second=0, microsecond=0)
+        ui.set_daily_time(due.strftime("%H:%M"))
+        self.due = due
+        self.results["schedule"] = {"set_for": due.isoformat(), "minutes_ahead": minutes, "set_again": False}
+
     def admin_screens(self):
+        """The administrator's pages, for looking. Clicks here are not the administrator's work."""
         page = self.context()
-        ui = screens.Screens(page, URL, self.results["admin_counts"])
+        ui = screens.Screens(page, URL, self.results["observer_counts"])
         ui.sign_in(self.admin_name, self.admin_password)
         return page, ui
 
@@ -417,17 +449,23 @@ class Driver:
             row["page_before"] = ui.text()
             now = dt.datetime.now().astimezone()
             if how == "daily":
-                due = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
-                began = time.monotonic() + (due - now).total_seconds()
-                ui.set_daily_time(due.strftime("%H:%M"))
+                # The time was set during setup: no administrator action here. Only if the change could not be made
+                # before that time, the test itself has to set a new one, and the result says so.
+                if self.due is None or (self.due - now).total_seconds() < 60:
+                    self.set_daily(ui, 3)
+                    self.results["schedule"]["set_again"] = True
+                    ui.update_page()
+                due = self.due
                 row["set_for"] = due.isoformat()
-                row["page_after_setting"] = ui.text()
+                began = time.monotonic() + (due - now).total_seconds()
                 end = began + step.get("limit", 420)
             else:
                 due = now
                 began = time.monotonic()
                 end = began + step.get("limit", 600)
+                ui = screens.Screens(page, URL, self.results["admin_counts"])
                 ui.update_now()
+                ui = screens.Screens(page, URL, self.results["observer_counts"])
             pages = row["pages_while_updating"]
             while True:
                 if not self.app.alive():
@@ -472,9 +510,9 @@ class Driver:
                 row["screenshot"] = picture(page)
                 page.context.close()
         self.save()
-        self.progress(2000 + number, row["seconds"])
+        self.progress(3000 + number, row["seconds"])
 
-    def update_round(self):
+    def note_admin_pages(self):
         try:
             page, ui = self.admin_screens()
             links = self.results["admin_pages"] = ui.admin_links()
@@ -483,16 +521,22 @@ class Driver:
             page.context.close()
         except Exception:
             self.results["ai_model"] = "not seen: " + traceback.format_exc()
-        self.snapshot_choices("before_update")
+
+    def ask_all(self, stage):
+        for position, item in enumerate(self.items, 1):
+            inject = {2: "selector", 3: "crash"}.get(position) if self.fault and not stage else None
+            self.add(self.ask(position, item, inject), position, stage)
+
+    def update_round(self):
+        """Per change set: change the source, let the app update, record the choices, ask again."""
         for number, step in enumerate(self.updates, 1):
             self.update(number, step)
-        self.snapshot_choices("after_update")
-        try:
-            self.session()
-        except Exception:
-            self.results["session_after_update"] = traceback.format_exc()
-        for number, item in enumerate(self.items, 1):
-            self.add(self.ask(number, item), after=True)
+            self.snapshot_choices("after_set%d" % number)
+            try:
+                self.session()
+            except Exception:
+                self.results["session_after_set%d" % number] = traceback.format_exc()
+            self.ask_all(number)
 
     def run(self):
         self.page = None
@@ -505,31 +549,34 @@ class Driver:
             except Exception:
                 # the flow is blocked: say whose fault it is, for every question
                 self.results["blocked"] = traceback.format_exc()
-                for number, item in enumerate(self.items, 1):
-                    self.add({"n": number, "id": item["id"], "seconds": 0.0, "outcome": self.blocked_as,
-                              "evidence": "the flow before the questions did not complete"})
+                for position, item in enumerate(self.items, 1):
+                    self.add({"n": item.get("n", position), "id": item.get("id"), "seconds": 0.0,
+                              "outcome": self.blocked_as,
+                              "evidence": "the flow before the questions did not complete"}, position)
                 return False
-            for number, item in enumerate(self.items, 1):
-                inject = {2: "selector", 3: "crash"}.get(number) if self.fault else None
-                self.add(self.ask(number, item, inject))
+            if self.updates:
+                self.note_admin_pages()
+                self.snapshot_choices("after_setup")
+            self.ask_all(0)
             if self.updates:
                 self.update_round()
             self.browser.close()
         return True
 
 
-def drive(database_entry, user, password, results, save, progress, fault, work, name_server):
+def drive(database_entry, user, password, results, save, progress, fault, work, name_server, daily_after=10):
     setup = dict(database_entry["admin"])
     folder = os.path.join(ROOT, "data")
     items = [dict(item) for item in database_entry["items"]]
     updates = database_entry.get("update", [])
     # every question has an outcome, also when the job ends early
-    results["items"] = [{"n": n, "id": item["id"], "outcome": "test_fault", "evidence": "not reached"}
-                        for n, item in enumerate(items, 1)]
+    results["items"] = [{"n": item.get("n", position), "id": item.get("id"), "outcome": "test_fault",
+                         "evidence": "not reached"} for position, item in enumerate(items, 1)]
     if updates:
         for row in results["items"]:
-            row["after_update"] = {"outcome": "test_fault", "evidence": "not reached"}
-    results.update(updates=[], confirmed_choices={}, ai_model="not seen")
+            row["stages"] = {"set%d" % n: {"outcome": "test_fault", "evidence": "not reached"}
+                             for n in range(1, len(updates) + 1)}
+    results.update(updates=[], confirmed_choices={}, ai_model="not seen", observer_counts={"clicks": 0, "typed": 0})
     source = database_entry.get("source")
     if source:
         setup["database"] = os.path.join(folder, "source.db")  # a neutral name, never one from the source
@@ -537,14 +584,15 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
             results["source"] = fetch.load(source, items, setup["database"], work, name_server)
         except fetch.SourceFault:
             results["blocked"] = traceback.format_exc()
-            for row in results["items"]:
+            for position, row in enumerate(results["items"], 1):
                 row["evidence"] = "the data source could not be loaded"
-                progress(row["n"], 0.0)
+                progress(position, 0.0)
             save()
             return False
     else:
         setup["database"] = os.path.join(folder, setup["name"] + ".db")
         practice.make(setup["database"], database_entry["theme"], database_entry["seed"])
+        fetch.texts(items, None, {})
     app = App(user, password)
     began = time.monotonic()
     try:
@@ -555,7 +603,7 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
                 row.update(outcome="app_result", evidence="the app did not start")
             raise
         results["start_seconds"] = round(time.monotonic() - began, 1)
-        return Driver(setup, items, app, results, save, progress, fault, updates).run()
+        return Driver(setup, items, app, results, save, progress, fault, updates, daily_after).run()
     finally:
         results["total_seconds"] = round(time.monotonic() - began, 1)
         app.kill()

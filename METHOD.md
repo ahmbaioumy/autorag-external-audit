@@ -8,7 +8,10 @@ identical to the locked version. The full locked documents are disclosed after t
    admin sign-in.
 2. The admin connects a database, picks all tables, builds, and confirms what the pages offer.
    No domain pack, no hand-written settings, no typed names or synonyms.
-3. Admin decisions follow a rule written before the run, based only on the data.
+3. Admin decisions follow a rule written before the run, based only on the data. A table link is accepted only if
+   the app recommends it (or offers it without a warning) and every filled value of the child column exists in a
+   filled, unique parent column; no link is added by hand. A link that passes this check but is false still counts
+   against the app.
 4. The admin makes one normal user and withholds some data from that user.
 5. The user asks each question in a fresh conversation. A "Do you mean" question back is recorded with all its
    choices. Each choice (at most six) is then followed in its own fresh conversation, one click each. The choice

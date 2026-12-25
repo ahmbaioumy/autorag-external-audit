@@ -9,3 +9,11 @@ SHA-256 of the lock file: ca2e9a5e8c8f3867b96a2d878641c9b6ad5759e52b161523385596
 Supplement lock
 Date: 2026-12-25
 SHA-256 of the lock file: cd361c68a0959aaa1e0dff3490d9c0615650568bccc0cf549e12c8add4d669ca
+
+Lock 3: corrected by a second ruling before any run.
+Date: 2026-12-25
+SHA-256 of the lock file: a3dcf642086acba14839f66b9868d5bb8e29c2ccde4724a18a54d7406b55ac85
+
+Supplement lock, written again with lock 3
+Date: 2026-12-25
+SHA-256 of the lock file: b8032e98b6d1e5b2229467f64771654b4c9710201ddd282397f7c1be21fb5bb2

@@ -6,35 +6,98 @@ file is read by the parent, and only lines of the form "number seconds" reach th
 import base64
 import json
 import os
+import shutil
 import sys
+import time
 
 from nacl.secret import SecretBox
 
 import driver
+import fetch
+import practice
 from box import seal_to_file
+
+
+CONFIRM_WORD = "MEASURE"
+
+
+def select(bundle, mode, number):
+    """The job's database entry. In a supplement run: the listed database, its listed items and its change sets."""
+    if mode != "supplement":
+        return dict(bundle["databases"][number - 1])
+    plan = bundle["supplement"][number - 1]
+    entry = dict(bundle["databases"][plan["database"] - 1])
+    by_number = {item.get("n", position): item for position, item in enumerate(entry["items"], 1)}
+    entry["items"] = [by_number[n] for n in plan["items"]]
+    entry["update"] = plan["update"]
+    return entry
+
+
+def load_check(bundle, number, work, name_server):
+    """Download, decrypt and check every hash. No app. The database stays in the runner's own folder. Counts only."""
+    entry = bundle["databases"][number - 1]
+    items = [dict(item) for item in entry["items"]]
+    plans = [p for p in bundle.get("supplement", []) if p["database"] == number]
+    counts = {"questions": len(items), "files_checked": 0, "databases_checked": 0, "texts_checked": 0,
+              "texts_from_source": 0, "download_attempts": 0, "supplement_questions": 0, "statements_run": 0,
+              "statements": sum(len(step["sql"]) for p in plans for step in p["update"]), "faults": 0}
+    began = time.monotonic()
+    database = os.path.join(work, "check.db")
+    try:
+        if entry.get("source"):
+            record = fetch.load(entry["source"], items, database, work, name_server)
+            counts.update(files_checked=record["files"], databases_checked=record["databases"],
+                          texts_checked=record["texts_checked"], texts_from_source=record["texts_from_source"],
+                          download_attempts=record["attempts"])
+        else:
+            practice.make(database, entry["theme"], entry["seed"])
+            counts["texts_checked"] = fetch.texts(items, None, {})
+        for plan in plans:
+            numbers = {item.get("n", position) for position, item in enumerate(entry["items"], 1)}
+            counts["supplement_questions"] += sum(n in numbers for n in plan["items"])
+            copy = os.path.join(work, "check-copy.db")
+            shutil.copyfile(database, copy)
+            counts["statements_run"] += fetch.try_sets(copy, plan["update"])
+    except Exception:
+        counts["faults"] = 1
+    counts["seconds"] = round(time.monotonic() - began)
+    data = os.path.join(driver.ROOT, "data")
+    counts["files_in_app_data_folder"] = len(os.listdir(data)) if os.path.isdir(data) else 0
+    return counts
 
 
 def main(input_path, pubkey_path, out_dir, work):
     start = json.loads(sys.stdin.readline())
     with open(input_path, "rb") as f:
         bundle = json.loads(SecretBox(base64.b64decode(start.pop("key"), validate=True)).decrypt(f.read()))
-    entry = bundle["databases"][start["job"] - 1]
-
-    results = {"complete": False, "job": start["job"], "app_commit": bundle.get("app_commit"), "admin_steps": [],
-               "admin_counts": {"clicks": 0, "typed": 0}, "user_counts": {"clicks": 0, "typed": 0},
-               "proposals": [], "decisions": [], "build_seconds": None, "items": [], "secret_hashes": []}
+    mode = start["mode"]
+    results = {"complete": False, "job": start["job"], "mode": mode, "app_commit": start["commit"]}
 
     def save():
         seal_to_file(os.path.join(out_dir, "results.bin"), pubkey_path, json.dumps(results).encode())
 
-    save()
     with open(os.path.join(work, "progress.txt"), "w") as progress_file:
         def progress(number, seconds):
             progress_file.write("%d %.1f\n" % (number, seconds))
             progress_file.flush()
 
-        results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,
-                                           start["fault"], work, start["name_server"])
+        if mode == "load":
+            counts = results["counts"] = load_check(bundle, start["job"], work, start["name_server"])
+            results["complete"] = not counts["faults"] and counts["texts_checked"] >= counts["texts_from_source"] \
+                and counts["statements_run"] == counts["statements"] and not counts["files_in_app_data_folder"]
+            progress(start["job"], counts["seconds"])
+        else:
+            # a second guard beside the workflow's: a real measurement needs the typed word
+            if bundle.get("kind") != "sample" and start["confirm"] != CONFIRM_WORD:
+                sys.exit(1)
+            entry = select(bundle, mode, start["job"])
+            results.update(admin_steps=[], admin_counts={"clicks": 0, "typed": 0},
+                           user_counts={"clicks": 0, "typed": 0}, proposals=[], decisions=[], build_seconds=None,
+                           items=[], secret_hashes=[])
+            save()
+            results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,
+                                               start["fault"], work, start["name_server"],
+                                               bundle.get("daily_after_minutes", 10))
     save()
     if not results["complete"]:
         sys.exit(1)

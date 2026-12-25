@@ -42,6 +42,7 @@ LABEL = {
 MODEL_SCREEN = re.compile(r"/admin/(model|llm|ai)\b")  # an admin screen for choosing the AI model, if there is one
 SETUP_CODE_FILE = r"on this computer: (.+?)\. Open it"  # how the first-run page names the file
 MODEL_MARK = None  # this version shows no mark per answer that says whether the AI model was used
+LINK_PROPOSALS = None  # this version's pages offer no table link to accept or reject
 
 
 class StepFailed(Exception):
@@ -185,6 +186,14 @@ class Screens:
         rows = [r.locator("td").all_inner_texts() for r in self.locate("data_rows").all()]
         return {"columns": rows, "bindings_and_undecided": self.locate("data_items").all_inner_texts(),
                 "open": self.locate("confirm_data").count() > 0, "page": self.text()}
+
+    def link_proposals(self):
+        """Table links the app offers for a decision: {child, child_column, parent, parent_column, recommended,
+        warning}. None: this version offers none, so there is nothing to read."""
+        return LINK_PROPOSALS
+
+    def accept_link(self, link):
+        raise StepFailed("no way is known to accept a table link on this page")
 
     def confirm_proposals(self):
         self.click("confirm_data")

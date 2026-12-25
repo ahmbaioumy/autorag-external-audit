@@ -82,7 +82,8 @@ def run(args):
             try:
                 job = new_job(child)
                 start = {"key": key, "job": args.job, "fault": args.fault,
-                         "user": guard.user, "password": guard.password, "name_server": guard.upstream}
+                         "user": guard.user, "password": guard.password, "name_server": guard.upstream,
+                         "mode": args.mode, "commit": args.commit, "confirm": os.environ.get("CONFIRM", "")}
                 child.stdin.write((json.dumps(start) + "\n").encode())
                 child.stdin.close()
                 done = 0
@@ -107,10 +108,13 @@ def run(args):
         except BaseException:
             notes.append(traceback.format_exc())
             ok = False
+        if args.mode == "load" and ok:  # a passed load check leaves counts only
+            notes, log_path = None, None
         try:  # keep all other output for diagnosis, encrypted only
-            diag = "\n".join(notes) + "\n--- driver\n" + tail(log_path) + \
-                "\n--- app\n" + tail(os.path.join(protect.ROOT, "io", "app.log"))
-            seal_to_file(os.path.join(out, "diag.bin"), pubkey, diag.encode())
+            if notes is not None:
+                diag = "\n".join(notes) + "\n--- driver\n" + tail(log_path) + \
+                    "\n--- app\n" + tail(os.path.join(protect.ROOT, "io", "app.log"))
+                seal_to_file(os.path.join(out, "diag.bin"), pubkey, diag.encode())
         finally:
             for folder in (work, os.path.join(protect.ROOT, "data"), os.path.join(protect.ROOT, "io"),
                            os.path.join("C:\\Users", protect.USER, "AppData", "Local", "AutoRAG")):
@@ -130,9 +134,11 @@ def main():
     parser.add_argument("--pubkey", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--job", type=int, required=True)
+    parser.add_argument("--mode", choices=("load", "main", "supplement"), required=True)
+    parser.add_argument("--commit", required=True)
     parser.add_argument("--disable", choices=("none", "user", "private", "network"), default="none")
     parser.add_argument("--fault", action="store_true")
-    parser.add_argument("--max-seconds", type=int, default=2700)
+    parser.add_argument("--max-seconds", type=int, default=19800)
     args = parser.parse_args()
     try:
         ok = run(args)

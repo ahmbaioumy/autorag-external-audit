@@ -12,13 +12,31 @@ questions. Nothing here is a result. The app itself has not been tested yet, and
 - [LOCK-FINGERPRINT.txt](LOCK-FINGERPRINT.txt) is a fingerprint of the locked test.
   The full lock is disclosed after the verdict.
 
+## Inputs and modes
+Manual start with these inputs:
+- `set`: `sample` (invented data, the default) or `main` (the real test). Each has its own encrypted file,
+  secret and results key.
+- `mode`: `load` (default) proves the protections, decrypts, downloads the sources, checks every hash and stops.
+  The app is not started and the result holds only counts. `main` asks the questions once per database.
+  `supplement` asks, applies change set 1, clicks "Update now", asks, applies change set 2, waits for the app's own
+  daily schedule (time set during setup), and asks again.
+- `commit`: the app commit, a full 40-character id, always from the same repository.
+- `confirm`: a measurement of `main` starts only with the word `MEASURE`, against starting one by accident.
+
+Official benchmark questions are not in this repository, not even encrypted: the encrypted input holds only their
+file and position and a SHA-256 of the text, and the job reads the text from the publisher's file.
+
+Table links: the runner accepts a link the app offers only if the data supports it (every filled child value exists
+in a filled, unique parent column), computed from its own copy of the data. See [runner/admin_rule.py](runner/admin_rule.py).
+
 ## Public
 - Runner code, method, bars, the lock fingerprint.
-- Run logs: a number and seconds for each question (second round: plus 1000) and each update (2000 plus).
+- Run logs: a number and seconds for each question (its place in the job's list; after change set 1 plus 1000, after set 2 plus 2000)
+  and for each update (3000 plus).
 - Later: the scores.
 
 ## Encrypted or never uploaded
-- Questions and the database list: encrypted (`data/input.bin`).
+- Questions and the database list: encrypted (`data/input.bin`; invented sample: `data/sample.bin`).
 - Raw results: uploaded only as encrypted files.
 - Expected answers: never uploaded. Grading is done away from GitHub.
 
@@ -47,8 +65,8 @@ All screen steps and selectors are in [runner/screens.py](runner/screens.py).
 
 ## Encryption
 [PyNaCl](https://pynacl.readthedocs.io/) (libsodium), version and hashes pinned in `requirements.txt`.
-- Questions: `SecretBox` (secret key, authenticated). The job gets this key from an Actions secret.
-- Results: `SealedBox` to a public key (`data/output.pub`). The job can only encrypt.
+- Questions: `SecretBox` (secret key, authenticated). The job gets the key of the chosen set from an Actions secret.
+- Results: `SealedBox` to a public key (`data/output.pub`, sample: `data/sample.pub`). The job can only encrypt.
   The private key that opens results never goes to GitHub.
 - A changed file is refused on decryption. A sealed box does not prove who wrote it,
   so results are taken only from the run that produced them.

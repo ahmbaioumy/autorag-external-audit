@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import struct
 import time
 import urllib.request
@@ -16,6 +17,7 @@ import zipfile
 
 MAX_DOWNLOAD = 1_000_000_000
 MAX_MEMBER = 2_000_000_000
+PAUSES = (5, 10, 20, 40, 60)  # seconds before each retry
 
 
 class SourceFault(Exception):
@@ -56,7 +58,7 @@ def resolve(name, server):
 
 
 def download(url, sha256, path, server):
-    """At most four attempts (three retries). The file is kept only when its hash matches."""
+    """At most six attempts, each pause longer. The file is kept only when its hash matches."""
     original = socket.getaddrinfo
 
     def direct(host, *args, **kwargs):
@@ -66,7 +68,7 @@ def download(url, sha256, path, server):
     socket.getaddrinfo = direct
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        for attempt in range(4):
+        for attempt in range(len(PAUSES) + 1):
             try:
                 if not url.startswith("https://"):
                     raise SourceFault("address")
@@ -83,7 +85,8 @@ def download(url, sha256, path, server):
                 return attempt + 1
             except Exception as caught:
                 error = caught
-                time.sleep(2)
+                if attempt < len(PAUSES):
+                    time.sleep(PAUSES[attempt])
     finally:
         socket.getaddrinfo = original
     if os.path.exists(path):
@@ -103,29 +106,65 @@ def member(archive, name, sha256, limit=MAX_MEMBER):
     return data
 
 
+def text_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def edited(text, edits):
+    """Apply character edits [position, characters removed, characters put in], positions in the unchanged text."""
+    for at, removed, added in sorted(edits, reverse=True):
+        text = text[:at] + added + text[at + removed:]
+    return text
+
+
+def texts(items, listed, about):
+    """Fill in and check every question text. Returns the number of texts that matched their hash."""
+    checked = 0
+    for item in items:
+        if "at" in item:
+            text = listed[item["at"]][about.get("field", "question")]
+            if not isinstance(text, str) or not text.strip():
+                raise SourceFault("no question at that position")
+        else:
+            text = item["q"]
+        if "sha256" in item:
+            if text_hash(text) != item["sha256"]:
+                raise SourceFault("wrong question hash")
+        if "edits" in item:
+            text = edited(text, item["edits"])
+            if text_hash(text) != item["final"]:
+                raise SourceFault("wrong edited question hash")
+        checked += "sha256" in item
+        item["q"] = text
+    return checked
+
+
 def load(source, items, database, work, server):
-    """Put the database at `database` and fill in question texts named by position. Returns a short record."""
+    """Put the database at `database`, fill in question texts named by position and check all hashes."""
     path = os.path.join(work, "source.download")
     try:
-        record = {"attempts": download(source["url"], source["sha256"], path, server)}
+        record = {"attempts": download(source["url"], source["sha256"], path, server), "files": 1}
         if "member" in source:
             data = member(path, source["member"], source["member_sha256"])
+            record["files"] += 1
         else:
             with open(path, "rb") as f:
                 data = f.read()
         with open(database, "wb") as f:
             f.write(data)
-        wanted = [item for item in items if "at" in item]
-        if wanted:
-            about = source["questions"]
+        with open(database, "rb") as f:
+            written = hashlib.sha256(f.read()).hexdigest()
+        if written != source.get("member_sha256", source["sha256"]).lower():
+            raise SourceFault("wrong database hash")
+        record["databases"] = 1
+        listed, about = None, source.get("questions", {})
+        if any("at" in item for item in items):
             listed = json.loads(member(path, about["member"], about["sha256"], 200_000_000).decode("utf-8-sig"))
+            record["files"] += 1
             for key in about.get("list", []):
                 listed = listed[key]
-            for item in wanted:
-                text = listed[item["at"]][about.get("field", "question")]
-                if not isinstance(text, str) or not text.strip():
-                    raise SourceFault("no question at that position")
-                item["q"] = text
+        record["texts_checked"] = texts(items, listed, about)
+        record["texts_from_source"] = sum("at" in item for item in items)
         return record
     except SourceFault:
         raise
@@ -134,3 +173,19 @@ def load(source, items, database, work, server):
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+def try_sets(database, steps):
+    """Run the change sets, in order, on a throw-away copy. Returns the number of statements that ran."""
+    ran = 0
+    conn = sqlite3.connect(database)
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        for step in steps:
+            with conn:
+                for sql in step["sql"]:
+                    conn.execute(sql)
+                    ran += 1
+    finally:
+        conn.close()
+    return ran
