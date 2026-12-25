@@ -59,10 +59,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function Run { $exe, $rest = $args; & $exe @rest *> $null; if ($LASTEXITCODE) { throw "install failed" } }
+          $script:part = 0
+          function Run { $exe, $rest = $args; $script:part++; & $exe @rest *> $null; if ($LASTEXITCODE) { throw "part $script:part failed" }; "part $script:part ok" }
           Run python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
           Run python -m playwright install chromium
           New-Item -ItemType Directory C:\ar\app | Out-Null
+          'copy'
           Copy-Item app-src\autorag, app-src\AutoRAG_Opus_Handoff, app-src\scripts C:\ar\app -Recurse
           Run python -m venv C:\ar\venv
           $pip = 'C:\ar\venv\Scripts\python.exe'
