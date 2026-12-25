@@ -95,6 +95,7 @@ class Driver:
         self.setup, self.items, self.app = setup, items, app
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
         self.browser = None
+        self.blocked_as = "test_fault"
 
     def secret(self, value):
         """Kept only as a hash, so that the logs can be searched for it later."""
@@ -127,8 +128,12 @@ class Driver:
             try:
                 row["detail"] = action()
                 row["ok"] = True
-            except Exception:
+            except Exception as error:
                 row["error"] = traceback.format_exc()
+                if isinstance(error, screens.AppShowed) or ui.refused() or not self.app.alive():
+                    self.blocked_as = "app_result"
+                elif isinstance(error, screens.StepFailed):
+                    self.blocked_as = "unclear"
                 raise
             finally:
                 row.update(seconds=round(time.monotonic() - began, 1), clicks=counts["clicks"] - before["clicks"],
@@ -305,7 +310,7 @@ class Driver:
         return row
 
     def add(self, row):
-        self.results["items"].append(row)
+        self.results["items"][row["n"] - 1] = row
         self.save()
         self.progress(row["n"], row["seconds"])
 
@@ -320,10 +325,8 @@ class Driver:
             except Exception:
                 # the flow is blocked: say whose fault it is, for every question
                 self.results["blocked"] = traceback.format_exc()
-                shown = any(".error-card" in (s.get("error") or "") for s in self.results["admin_steps"])
-                outcome = "app_result" if shown or not self.app.alive() else "test_fault"
                 for number, item in enumerate(self.items, 1):
-                    self.add({"n": number, "id": item["id"], "seconds": 0.0, "outcome": outcome,
+                    self.add({"n": number, "id": item["id"], "seconds": 0.0, "outcome": self.blocked_as,
                               "evidence": "the flow before the questions did not complete"})
                 return False
             for number, item in enumerate(self.items, 1):
@@ -338,9 +341,18 @@ def drive(database_entry, user, password, results, save, progress, fault):
     setup["database"] = os.path.join(folder, setup["name"] + ".db")
     practice.make(setup["database"], database_entry["theme"], database_entry["seed"])
     app = App(user, password)
+    items = database_entry["items"]
+    # every question has an outcome, also when the job ends early
+    results["items"] = [{"n": n, "id": item["id"], "outcome": "test_fault", "evidence": "not reached"}
+                        for n, item in enumerate(items, 1)]
     began = time.monotonic()
     try:
-        app.start()
+        try:
+            app.start()
+        except AppGone:
+            for row in results["items"]:
+                row.update(outcome="app_result", evidence="the app did not start")
+            raise
         results["start_seconds"] = round(time.monotonic() - began, 1)
         return Driver(setup, database_entry["items"], app, results, save, progress, fault).run()
     finally:

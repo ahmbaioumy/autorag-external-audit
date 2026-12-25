@@ -16,7 +16,7 @@ SEL = {
     "select_all": "a[href*='select=all']", "table_box": "input[name^='chosen:']",
     "table_save": "form[action='/admin/sources/choice'] button",
     "build": "form[action='/admin/sources/build'] button", "progress": "#source-build-progress",
-    "data_rows": "table tbody tr", "data_items": "h2 + ul li",
+    "data_rows": "table tbody tr", "data_items": "h2 ~ ul li",
     "confirm_data": "form[action='/admin/data/confirm'] button",
     "role_form": "form[action='/admin/roles/create']", "user_form": "form[action='/admin/users/create']",
     "rights_form": "form[action='/admin/rights']",
@@ -36,6 +36,10 @@ MODEL_MARK = None  # this version shows no mark per answer that says whether the
 
 class StepFailed(Exception):
     """The page did not show what the step needs."""
+
+
+class AppShowed(StepFailed):
+    """The app itself said it failed, or was still working at the limit."""
 
 
 class Screens:
@@ -162,7 +166,7 @@ class Screens:
         seconds = round(time.monotonic() - began, 1)
         self.page.wait_for_timeout(3000)  # the page loads itself again when the build ends
         if LABEL["build_ready"] not in seen:
-            raise StepFailed("build did not end ready: " + seen)
+            raise AppShowed("build did not end ready: " + seen)
         return seconds, seen
 
     def proposals(self):
