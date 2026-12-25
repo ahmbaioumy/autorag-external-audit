@@ -1,0 +1,37 @@
+name: run
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  job-1:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: step-1
+        run: >-
+          python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
+      - name: step-2
+        env:
+          JOB_KEY: ${{ secrets.JOB_KEY }}
+        run: python runner/run.py --input data/input.bin --pubkey data/output.pub --out out
+      - name: step-3
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: output
+          path: out/*.bin
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: step-4
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -Filter 'job-w-*' |
+            Remove-Item -Recurse -Force -ErrorAction Stop

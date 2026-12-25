@@ -1,0 +1,3 @@
+Date: 2026-12-25
+SHA-256 of the lock file: efa1acdc42c3328f347246ac8612e84e02b93529813a4077daa872d2527587f9
+The full lock is disclosed after the verdict.
