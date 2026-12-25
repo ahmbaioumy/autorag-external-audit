@@ -1,3 +1,11 @@
 Date: 2026-12-25
 SHA-256 of the lock file: efa1acdc42c3328f347246ac8612e84e02b93529813a4077daa872d2527587f9
 The full lock is disclosed after the verdict.
+
+Lock 2: corrected after an independent check of the questions, before any run.
+Date: 2026-12-25
+SHA-256 of the lock file: ca2e9a5e8c8f3867b96a2d878641c9b6ad5759e52b161523385596b05c4bede8
+
+Supplement lock
+Date: 2026-12-25
+SHA-256 of the lock file: cd361c68a0959aaa1e0dff3490d9c0615650568bccc0cf549e12c8add4d669ca

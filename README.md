@@ -4,7 +4,7 @@ This repository runs an outside test of the app Auto-RAG on GitHub Actions.
 The test and the pass bars were fixed before any run.
 
 **State now:** trial stage. The driver operates the real app over small invented practice databases with dummy
-questions. Nothing here is a result.
+questions. Nothing here is a result. The app itself has not been tested yet, and there are no scores.
 
 ## Method
 - See [METHOD.md](METHOD.md) and [BARS.md](BARS.md). Both are shortened; the bar values are identical
