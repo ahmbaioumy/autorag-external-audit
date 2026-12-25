@@ -34,7 +34,7 @@ def main(input_path, pubkey_path, out_dir, work):
             progress_file.flush()
 
         results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,
-                                           start["fault"])
+                                           start["fault"], work, start["name_server"])
     save()
     if not results["complete"]:
         sys.exit(1)

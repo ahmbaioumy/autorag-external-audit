@@ -5,7 +5,14 @@
 import re
 import time
 
+PORT = 8765  # the app's default port
+PATH = {"login": "/login", "ask": "/ask"}  # used to see that the app answers and to watch the sent question
+
 SEL = {
+    "nav_update": "a[href='/admin/update']", "update_now": "form[action='/admin/update/run'] button",
+    "daily_time": "#daily-time", "daily_save": "form[action='/admin/update/schedule'] button:not([name=reset])",
+    "update_panel": "#update-panel", "update_rows": "table.run-table tbody tr",
+    "admin_links": "a[href^='/admin/']",
     "nav_admin": "a[href='/admin']",
     "setup_code": "#setup_code", "username": "#username", "password": "#password", "confirm": "#confirm",
     "current_password": "#current_password", "submit": "button[type=submit]",
@@ -29,7 +36,10 @@ LABEL = {
     "connected": "Connection works and the account cannot write.",
     "build_ready": "The knowledge layer is ready.",
     "build_end": ("The knowledge layer is ready.", "The build stopped.", "The build did not finish."),
+    "update_running": "An update is running.",
+    "update_trigger": {"now": "By hand", "daily": "Daily schedule"},
 }
+MODEL_SCREEN = re.compile(r"/admin/(model|llm|ai)\b")  # an admin screen for choosing the AI model, if there is one
 SETUP_CODE_FILE = r"on this computer: (.+?)\. Open it"  # how the first-run page names the file
 MODEL_MARK = None  # this version shows no mark per answer that says whether the AI model was used
 
@@ -239,8 +249,8 @@ class Screens:
         self.locate("question").fill(question, timeout=10000)
         self.locate("ask").click(timeout=10000)
 
-    def click_choice(self):
-        self.locate("choice").first.click(timeout=10000)
+    def click_choice(self, index):
+        self.locate("article").last.locator(SEL["choice"]).nth(index).click(timeout=10000)
 
     def choices(self):
         return self.locate("article").last.locator(SEL["choice"]).all_inner_texts()
@@ -270,3 +280,56 @@ class Screens:
                 "card_text": card.text_content(), "source_facts": facts,
                 "details": article.locator(SEL["details"]).all_text_contents(),
                 "choices": article.locator(SEL["choice"]).all_inner_texts()}
+
+    # ---- what the admin has confirmed, read without changing anything
+    def confirmed(self, role):
+        self.open("/admin/sources")
+        tables = {name: box.is_checked() for name, box in self._boxes()}
+        sources_page = self.text()
+        self.open("/admin/data")
+        data = self.proposals()
+        self.open("/admin/users")
+        form = self.locate("rights_form").filter(has=self.page.locator("input[name=role][value='%s']" % role))
+        rights = {box.get_attribute("name")[len("r:"):]: box.is_checked()
+                  for box in form.locator("input[type=checkbox]").all()}
+        return {"tables": tables, "sources_page": sources_page, "data": data, "rights": rights,
+                "users_page": self.text()}
+
+    def admin_links(self):
+        self.open("/admin")
+        return sorted({a.get_attribute("href") for a in self.locate("admin_links").all()})
+
+    # ---- the update
+    def update_page(self):
+        response = self.open("/admin/update")
+        if response is None or response.status != 200 or not self.locate("update_panel").count():
+            raise StepFailed("the update page is not there")
+
+    def update_runs(self, how):
+        """Listed runs started the given way: the full text of each row."""
+        found = []
+        for row in self.locate("update_rows").all():
+            cells = row.locator("td").all_text_contents()
+            if len(cells) > 2 and cells[2].strip() == LABEL["update_trigger"][how]:
+                found.append(" | ".join(c.strip() for c in cells))
+        return found
+
+    def update_running(self):
+        return LABEL["update_running"] in self.locate("update_panel").inner_text(timeout=5000)
+
+    def update_now(self):
+        self.click("update_now")
+        if not self.locate("update_panel").count():
+            raise AppShowed("the update was refused: " + self.text())
+
+    def set_daily_time(self, value):
+        self.type("daily_time", value)
+        self.click("daily_save")
+        if not self.locate("daily_time").count() or self.locate("daily_time").input_value() != value:
+            raise AppShowed("the daily time was not saved: " + self.text())
+
+    def probe_chat(self):
+        """Is a correctly formed chat page served right now?"""
+        response = self.open("/chat")
+        ok = bool(response) and response.status == 200 and self.locate("question").is_visible()
+        return ok, "" if ok else "status %s: %s" % (response.status if response else None, self.text()[:300])

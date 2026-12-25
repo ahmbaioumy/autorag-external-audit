@@ -25,6 +25,13 @@ def read_path(path):
             f.read(1)
 
 
+def write_folder(path):
+    name = os.path.join(path, "probe-%d.tmp" % os.getpid())
+    with open(name, "xb"):
+        pass
+    os.remove(name)
+
+
 def read_memory(pid):
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.OpenProcess.restype = wintypes.HANDLE
@@ -61,6 +68,7 @@ def main(spec_path, out_path):
     result = {"user": os.environ.get("USERNAME", ""), "admin": "S-1-5-32-544" in groups}
     result["read"] = {name: attempt(lambda p=path: read_path(p)) for name, path in spec["files"].items()}
     result["read"].update({name: attempt(lambda p=pid: read_memory(p)) for name, pid in spec["processes"].items()})
+    result["write"] = {name: attempt(lambda p=path: write_folder(p)) for name, path in spec["write"].items()}
     result["net"] = {
         "by_name": attempt(lambda: by_name("example.com")),
         "ipv4": attempt(lambda: tcp("1.1.1.1", 443)),

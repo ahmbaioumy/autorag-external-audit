@@ -4,10 +4,12 @@ Every question ends as exactly one of app_result, test_fault or unclear, with th
 Answers are not graded here.
 """
 import base64
+import datetime as dt
 import hashlib
 import json
 import os
 import secrets
+import sqlite3
 import time
 import traceback
 import urllib.error
@@ -15,13 +17,15 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+import fetch
 import practice
 import screens
 import winuser
 
 ROOT = "C:\\ar"
-URL = "http://127.0.0.1:8765"  # the app's default port
+URL = "http://127.0.0.1:%d" % screens.PORT
 LIMIT = 120
+CHOICES = 6  # how many offered choices are followed at most
 
 
 class AppGone(Exception):
@@ -39,7 +43,7 @@ class App:
 
     def answers(self):
         try:
-            urllib.request.urlopen(URL + "/login", timeout=5).close()
+            urllib.request.urlopen(URL + screens.PATH["login"], timeout=5).close()
         except urllib.error.HTTPError:
             return True
         except OSError:
@@ -91,8 +95,8 @@ def page_text(page):
 
 
 class Driver:
-    def __init__(self, setup, items, app, results, save, progress, fault):
-        self.setup, self.items, self.app = setup, items, app
+    def __init__(self, setup, items, app, results, save, progress, fault, updates):
+        self.setup, self.items, self.app, self.updates = setup, items, app, updates
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
         self.browser = None
         self.blocked_as = "test_fault"
@@ -114,6 +118,7 @@ class Driver:
     # ---- the administrator
     def admin(self):
         admin_name, password = self.secret("a" + secrets.token_hex(6)), self.new_password()
+        self.admin_name, self.admin_password = admin_name, password
         self.user_name, self.role = self.secret("u" + secrets.token_hex(6)), self.secret("r" + secrets.token_hex(6))
         first_password, self.user_password = self.new_password(), self.new_password()
         setup, results = self.setup, self.results
@@ -251,68 +256,243 @@ class Driver:
                     return "app_result", "the app stopped running", False
                 return "test_fault", "the browser or driver failed: " + traceback.format_exc()[-600:], False
 
-    def ask(self, number, item):
-        row = {"n": number, "id": item["id"], "choices_offered": [], "choice_clicked": None,
-               "model_used": "not shown"}
-        inject = {2: "selector", 3: "crash"}.get(number) if self.fault else None
+    def send(self, row, expected, action, inject=None):
+        """Do one sending action and wait for the page. Returns (outcome, evidence, answered)."""
+        replies = []
+
+        def seen(response):
+            if response.url.endswith(screens.PATH["ask"]) and response.request.method == "POST":
+                replies.append(response.status)
+
+        def kill(route):
+            self.app.kill()
+            route.continue_()
+
+        page, saved = self.page, screens.SEL["article"]
+        page.on("response", seen)
+        if inject == "selector":
+            screens.SEL["article"] = "#deliberately-wrong article"
+            row["injected"] = "wrong selector"
+        if inject == "crash":
+            row["injected"] = "app killed"
+            page.route(URL + screens.PATH["ask"], kill)
         began = time.monotonic()
-        saved = screens.SEL["article"]
-        if self.ensure_ready(row):
-            replies = []
-
-            def seen(response):
-                if response.url.endswith("/ask") and response.request.method == "POST":
-                    replies.append(response.status)
-
-            page = self.page
-            page.on("response", seen)
-            if inject == "selector":
-                screens.SEL["article"] = "#deliberately-wrong article"
-                row["injected"] = "wrong selector"
+        try:
+            action()
+            return self.wait_answer(expected, replies, began)
+        finally:
+            screens.SEL["article"] = saved
+            page.remove_listener("response", seen)
             if inject == "crash":
-                row["injected"] = "app killed"
+                page.unroute(URL + screens.PATH["ask"])
 
-                def kill(route):
-                    self.app.kill()
-                    route.continue_()
+    def failed(self, row):
+        row["error"] = traceback.format_exc()
+        if not self.app.alive():
+            self.end(row, "app_result", "the app stopped running")
+        else:
+            self.end(row, "test_fault", "the page could not be operated")
 
-                page.route(URL + "/ask", kill)
+    def evidence_of(self, row):
+        row.update(screenshot=picture(self.page) if self.page else "",
+                   page_text=page_text(self.page) if self.page else "")
+
+    def ask(self, number, item, inject=None):
+        """Ask one question in a fresh conversation. A question back is recorded here, not clicked."""
+        row = {"n": number, "id": item["id"], "choices_offered": [], "paths": [], "model_used": "not shown"}
+        began = time.monotonic()
+        if self.ensure_ready(row):
             began = time.monotonic()
             try:
-                self.ui.submit(item["q"])
-                outcome, evidence, answered = self.wait_answer(1, replies, began)
+                outcome, evidence, answered = self.send(row, 1, lambda: self.ui.submit(item["q"]), inject)
                 if answered:
-                    row["first_answer"] = self.ui.read_answer()
-                    row["answer"] = row["first_answer"]
-                    offered = row["choices_offered"] = row["first_answer"]["choices"]
-                    if offered and row["first_answer"]["kind"] == "ask-back":
-                        row["choice_clicked"] = offered[0]  # the fixed rule: the first choice, once
-                        replies.clear()
-                        again = time.monotonic()
-                        self.ui.click_choice()
-                        outcome, evidence, answered = self.wait_answer(2, replies, again)
-                        if answered:
-                            row["answer"] = self.ui.read_answer()
+                    row["answer"] = self.ui.read_answer()
+                    row["choices_offered"] = row["answer"]["choices"]
                 self.end(row, outcome, evidence)
             except Exception:
-                row["error"] = traceback.format_exc()
-                if not self.app.alive():
-                    self.end(row, "app_result", "the app stopped running")
-                else:
-                    self.end(row, "test_fault", "the page could not be operated")
-            finally:
-                screens.SEL["article"] = saved
-                page.remove_listener("response", seen)
-                if inject == "crash":
-                    page.unroute(URL + "/ask")
+                self.failed(row)
         row["seconds"] = round(time.monotonic() - began, 1)
-        row.update(screenshot=picture(self.page) if self.page else "", page_text=page_text(self.page) if self.page else "")
+        self.evidence_of(row)
+        offered = row["choices_offered"]
+        if offered and row["answer"]["kind"] == "ask-back":
+            row["choices_not_followed"] = offered[CHOICES:]
+            for index in range(len(offered[:CHOICES])):
+                row["paths"].append(self.follow(item, offered, index))
         return row
 
-    def add(self, row):
-        self.results["items"][row["n"] - 1] = row
+    def follow(self, item, offered, index):
+        """The same question in a fresh conversation, then one click on one choice. No choice is preferred."""
+        row = {"index": index, "choice": offered[index], "seconds": 0.0}
+        if self.ensure_ready(row):
+            try:
+                outcome, evidence, answered = self.send(row, 1, lambda: self.ui.submit(item["q"]))
+                if answered:
+                    first = self.ui.read_answer()
+                    if first["kind"] != "ask-back" or first["choices"] != offered:
+                        row["repeat"] = first
+                        outcome, evidence, answered = "unclear", "the choices differed on the repeat", False
+                if answered:
+                    began = time.monotonic()
+                    outcome, evidence, answered = self.send(row, 2, lambda: self.ui.click_choice(index))
+                    row["seconds"] = round(time.monotonic() - began, 1)
+                    if answered:
+                        row["answer"] = self.ui.read_answer()
+                self.end(row, outcome, evidence)
+            except Exception:
+                self.failed(row)
+        self.evidence_of(row)
+        return row
+
+    def add(self, row, after=False):
+        """`after`: the second round, kept beside the first one."""
+        kept = self.results["items"][row["n"] - 1]
+        if after:
+            kept["after_update"] = row
+        else:
+            if "after_update" in kept:
+                row["after_update"] = kept["after_update"]
+            self.results["items"][row["n"] - 1] = row
         self.save()
-        self.progress(row["n"], row["seconds"])
+        self.progress(row["n"] + (1000 if after else 0), row["seconds"])
+
+    # ---- the update round
+    def source_facts(self):
+        """What is in the source now, read by the runner: columns and rows per table, and a fingerprint."""
+        conn = sqlite3.connect(self.setup["database"], timeout=60)
+        try:
+            tables = {}
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                quoted = '"%s"' % name.replace('"', '""')
+                columns = [c[1] for c in conn.execute("PRAGMA table_info(%s)" % quoted)]
+                tables[name] = {"columns": columns,
+                                "rows": conn.execute("SELECT count(*) FROM %s" % quoted).fetchone()[0]}
+            dump = hashlib.sha256("\n".join(conn.iterdump()).encode()).hexdigest()
+        finally:
+            conn.close()
+        return {"tables": tables, "fingerprint": dump}
+
+    def change_source(self, statements):
+        conn = sqlite3.connect(self.setup["database"], timeout=60)
+        try:
+            with conn:
+                return [conn.execute(sql).rowcount for sql in statements]
+        finally:
+            conn.close()
+
+    def admin_screens(self):
+        page = self.context()
+        ui = screens.Screens(page, URL, self.results["admin_counts"])
+        ui.sign_in(self.admin_name, self.admin_password)
+        return page, ui
+
+    def snapshot_choices(self, when):
+        page = None
+        try:
+            page, ui = self.admin_screens()
+            found = ui.confirmed(self.role)
+            found["screenshot"] = picture(page)
+        except Exception:
+            found = {"outcome": "test_fault", "error": traceback.format_exc()}
+        finally:
+            if page:
+                page.context.close()
+        self.results["confirmed_choices"][when] = found
+        self.save()
+
+    def update(self, number, step):
+        """Change the source, start the app's update the given way, and watch it from the pages."""
+        how = step["how"]
+        row = {"how": how, "outcome": "test_fault", "evidence": "not reached", "seconds": 0.0,
+               "pages_while_updating": {"served": 0, "not_served": 0, "while_shown_running": 0, "faults": []}}
+        self.results["updates"].append(row)
+        page = None
+        try:
+            row["source_before"] = self.source_facts()
+            row["statement_rows"] = self.change_source(step["sql"])
+            row["source_after"] = self.source_facts()
+            self.session()  # the normal user, to try pages while the update runs
+            page, ui = self.admin_screens()
+            ui.update_page()
+            earlier = len(ui.update_runs(how))
+            row["page_before"] = ui.text()
+            now = dt.datetime.now().astimezone()
+            if how == "daily":
+                due = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
+                began = time.monotonic() + (due - now).total_seconds()
+                ui.set_daily_time(due.strftime("%H:%M"))
+                row["set_for"] = due.isoformat()
+                row["page_after_setting"] = ui.text()
+                end = began + step.get("limit", 420)
+            else:
+                due = now
+                began = time.monotonic()
+                end = began + step.get("limit", 600)
+                ui.update_now()
+            pages = row["pages_while_updating"]
+            while True:
+                if not self.app.alive():
+                    self.end(row, "app_result", "the app stopped running")
+                    break
+                ui.update_page()
+                running = ui.update_running()
+                if running and "seen_running" not in row:
+                    row["seen_running"] = dt.datetime.now().astimezone().isoformat()
+                    row["page_while_running"] = ui.text()
+                listed = ui.update_runs(how)
+                finished = len(listed) > earlier and not running
+                if time.monotonic() >= began - 5:  # a daily run is not due before its time
+                    served, why = self.ui.probe_chat()
+                    pages["served" if served else "not_served"] += 1
+                    pages["while_shown_running"] += running
+                    if not served:
+                        pages["faults"].append(why)
+                if finished:
+                    row["app_row"] = listed
+                    self.end(row, "app_result", "the app lists the finished run")
+                    break
+                if time.monotonic() >= end:
+                    if running:
+                        self.end(row, "app_result", "still shown as running at the time limit")
+                    else:
+                        self.end(row, "unclear", "no run of this kind was listed within the limit")
+                    break
+                page.wait_for_timeout(500 if time.monotonic() >= began - 15 else 10000)
+            row["start"] = due.isoformat()
+            row["end"] = dt.datetime.now().astimezone().isoformat()
+            row["seconds"] = round(max(0.0, time.monotonic() - began), 1)
+            row["page_after"] = ui.text()
+        except Exception as error:
+            row["error"] = traceback.format_exc()
+            if isinstance(error, screens.AppShowed) or not self.app.alive():
+                self.end(row, "app_result", "the app refused or stopped during the update")
+            else:
+                self.end(row, "test_fault", "the update could not be operated")
+        finally:
+            if page:
+                row["screenshot"] = picture(page)
+                page.context.close()
+        self.save()
+        self.progress(2000 + number, row["seconds"])
+
+    def update_round(self):
+        try:
+            page, ui = self.admin_screens()
+            links = self.results["admin_pages"] = ui.admin_links()
+            self.results["ai_model"] = ("a screen exists, not driven" if any(map(screens.MODEL_SCREEN.match, links))
+                                        else "not available")
+            page.context.close()
+        except Exception:
+            self.results["ai_model"] = "not seen: " + traceback.format_exc()
+        self.snapshot_choices("before_update")
+        for number, step in enumerate(self.updates, 1):
+            self.update(number, step)
+        self.snapshot_choices("after_update")
+        try:
+            self.session()
+        except Exception:
+            self.results["session_after_update"] = traceback.format_exc()
+        for number, item in enumerate(self.items, 1):
+            self.add(self.ask(number, item), after=True)
 
     def run(self):
         self.page = None
@@ -330,21 +510,42 @@ class Driver:
                               "evidence": "the flow before the questions did not complete"})
                 return False
             for number, item in enumerate(self.items, 1):
-                self.add(self.ask(number, item))
+                inject = {2: "selector", 3: "crash"}.get(number) if self.fault else None
+                self.add(self.ask(number, item, inject))
+            if self.updates:
+                self.update_round()
             self.browser.close()
         return True
 
 
-def drive(database_entry, user, password, results, save, progress, fault):
+def drive(database_entry, user, password, results, save, progress, fault, work, name_server):
     setup = dict(database_entry["admin"])
     folder = os.path.join(ROOT, "data")
-    setup["database"] = os.path.join(folder, setup["name"] + ".db")
-    practice.make(setup["database"], database_entry["theme"], database_entry["seed"])
-    app = App(user, password)
-    items = database_entry["items"]
+    items = [dict(item) for item in database_entry["items"]]
+    updates = database_entry.get("update", [])
     # every question has an outcome, also when the job ends early
     results["items"] = [{"n": n, "id": item["id"], "outcome": "test_fault", "evidence": "not reached"}
                         for n, item in enumerate(items, 1)]
+    if updates:
+        for row in results["items"]:
+            row["after_update"] = {"outcome": "test_fault", "evidence": "not reached"}
+    results.update(updates=[], confirmed_choices={}, ai_model="not seen")
+    source = database_entry.get("source")
+    if source:
+        setup["database"] = os.path.join(folder, "source.db")  # a neutral name, never one from the source
+        try:
+            results["source"] = fetch.load(source, items, setup["database"], work, name_server)
+        except fetch.SourceFault:
+            results["blocked"] = traceback.format_exc()
+            for row in results["items"]:
+                row["evidence"] = "the data source could not be loaded"
+                progress(row["n"], 0.0)
+            save()
+            return False
+    else:
+        setup["database"] = os.path.join(folder, setup["name"] + ".db")
+        practice.make(setup["database"], database_entry["theme"], database_entry["seed"])
+    app = App(user, password)
     began = time.monotonic()
     try:
         try:
@@ -354,7 +555,7 @@ def drive(database_entry, user, password, results, save, progress, fault):
                 row.update(outcome="app_result", evidence="the app did not start")
             raise
         results["start_seconds"] = round(time.monotonic() - began, 1)
-        return Driver(setup, database_entry["items"], app, results, save, progress, fault).run()
+        return Driver(setup, items, app, results, save, progress, fault, updates).run()
     finally:
         results["total_seconds"] = round(time.monotonic() - began, 1)
         app.kill()

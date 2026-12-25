@@ -10,11 +10,14 @@ identical to the locked version. The full locked documents are disclosed after t
    No domain pack, no hand-written settings, no typed names or synonyms.
 3. Admin decisions follow a rule written before the run, based only on the data.
 4. The admin makes one normal user and withholds some data from that user.
-5. The user asks each question in a fresh conversation. A "Do you mean" button may be clicked
-   once, by a fixed rule.
+5. The user asks each question in a fresh conversation. A "Do you mean" question back is recorded with all its
+   choices. Each choice (at most six) is then followed in its own fresh conversation, one click each. The choice
+   matching the intended meaning, or none, is picked during grading; the runner does not know the intended meaning.
 6. The shown answer, source, period, refusal or question back, and seconds are captured.
 7. Table links are also tested on a copy with key declarations removed.
-8. Grading happens away from GitHub, after decrypting the raw results.
+8. The runner then changes the source (rows; separately a new column and a new table), lets the app update once by
+   hand and once by its daily schedule, and asks the same questions again.
+9. Grading happens away from GitHub, after decrypting the raw results.
 
 ## Checking expected answers
 Each expected answer is computed in two independent SQL ways, fixed before any run.

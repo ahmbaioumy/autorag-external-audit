@@ -82,7 +82,7 @@ def run(args):
             try:
                 job = new_job(child)
                 start = {"key": key, "job": args.job, "fault": args.fault,
-                         "user": guard.user, "password": guard.password}
+                         "user": guard.user, "password": guard.password, "name_server": guard.upstream}
                 child.stdin.write((json.dumps(start) + "\n").encode())
                 child.stdin.close()
                 done = 0

@@ -14,7 +14,7 @@ questions. Nothing here is a result.
 
 ## Public
 - Runner code, method, bars, the lock fingerprint.
-- Run logs: a running number and seconds for each question.
+- Run logs: a number and seconds for each question (second round: plus 1000) and each update (2000 plus).
 - Later: the scores.
 
 ## Encrypted or never uploaded
@@ -33,6 +33,15 @@ decrypted, each job proves from inside the app's own Windows account that:
 If a check fails, the job stops. Limits: system services of the runner are not blocked; the machine's name server is
 filtered so that only GitHub's and its storage hosts resolve; the user can read what any user may read in system and
 program folders; the runner has no IPv6 internet, so IPv6 is checked against a made-up local route.
+
+The app's code runs only in the app's account. The job's install steps only read and copy the app's files; the app's
+pinned packages (wheels only, hashes checked, requirement files checked for anything else) are placed by the runner's
+own pip, and the one page script is fetched by the runner with a hash kept here. The check runs on the runner's Python,
+isolated, and also proves that the app's account cannot add files to it. Not covered: which packages and versions the
+app's requirement files name is the builders' choice, and their code runs inside the app's account.
+
+A data source named in the encrypted setup is downloaded by the runner process after the protections are proven (its
+address is encrypted until then); the app's account stays blocked and cannot read the download.
 
 All screen steps and selectors are in [runner/screens.py](runner/screens.py).
 

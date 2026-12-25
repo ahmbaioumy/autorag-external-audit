@@ -40,7 +40,6 @@ class Guard:
         self.sid = ""
         self.dns = None
         self.servers, self.upstream = [], ""
-        self.python = os.path.join(ROOT, "venv", "Scripts", "python.exe")
 
     def prepare(self):
         for name in ("tools", "data", "io"):
@@ -69,9 +68,18 @@ class Guard:
         path = ps("(Get-Process Runner.Worker | Select-Object -First 1).Path")
         return os.path.dirname(os.path.dirname(path))
 
+    def write_targets(self):
+        """Folders whose code the runner or the app loads: the app user must not be able to add to them."""
+        return {"runner_python": sys.base_prefix,
+                "runner_python_packages": os.path.join(sys.base_prefix, "Lib", "site-packages"),
+                "app_code": os.path.join(ROOT, "app"),
+                "app_packages": os.path.join(ROOT, "venv", "Lib", "site-packages")}
+
     def make_private(self):
         if self.disable == "private" or not self.user:
             return
+        # the runner's Python stays readable (the probe runs on it) but takes no new or changed files
+        self._icacls(sys.base_prefix, "/deny", "*%s:(OI)(CI)(WD,AD,WEA,WA,DC,DE,WDAC,WO)" % self.sid, "/C", "/Q")
         work_drive = os.path.dirname(os.path.dirname(os.environ["GITHUB_WORKSPACE"]))
         for path in (work_drive, self.runner_folder()):
             done = subprocess.run(["icacls", path, "/deny", "*%s:(OI)(CI)F" % self.sid, "/C", "/Q"],
@@ -157,11 +165,14 @@ class Guard:
         with open(spec_path, "w") as f:
             json.dump(spec, f)
         args = [os.path.join(ROOT, "tools", "probe.py"), spec_path, out]
+        # The probe never uses the app's Python or packages: the runner's own Python, isolated and without site
+        # packages (-I -S), so that no .pth file or installed module takes part.
+        command = [sys.executable, "-I", "-S"] + args
         if direct or not self.user:
-            done = subprocess.run([sys.executable] + args, capture_output=True, timeout=120)
+            done = subprocess.run(command, capture_output=True, timeout=120)
             code = done.returncode
         else:
-            code = winuser.spawn(self.user, self.password, [self.python] + args, ROOT).wait(120)
+            code = winuser.spawn(self.user, self.password, command, ROOT).wait(120)
         if code != 0:
             raise RuntimeError("probe %s ended with %s" % (phase, code))
         with open(out) as f:
@@ -180,7 +191,7 @@ class Guard:
         threading.Thread(target=accept, daemon=True).start()
         self.prepare()
         files = dict(private_files, runner_folder=self.runner_folder())
-        spec = {"files": files, "processes": processes, "ipv6": V6_TARGET,
+        spec = {"files": files, "processes": processes, "ipv6": V6_TARGET, "write": self.write_targets(),
                 "loopback_port": listener.getsockname()[1]}
         report = {"disabled": self.disable}
         control = report["control_as_runner"] = self.probe("control", spec, direct=True)
@@ -197,7 +208,9 @@ class Guard:
         report["checks"] = {
             "user": bool(self.user) and after["user"].lower() == USER and not after["admin"],
             "private": all(v["ok"] for v in control["read"].values())
-            and all(not v["ok"] and v["error"] == "PermissionError" for v in after["read"].values()),
+            and all(not v["ok"] and v["error"] == "PermissionError" for v in after["read"].values())
+            and all(v["ok"] for v in control["write"].values())
+            and all(not v["ok"] and v["error"] == "PermissionError" for v in after["write"].values()),
             "network": all(before["net"][k]["ok"] for k in ("by_name", "ipv4", "own_dns_query"))
             and before["net"]["ipv6_tcp"].get("error") == "TimeoutError"
             and not any(after["net"][k]["ok"] for k in ("by_name", "ipv4", "ipv6_tcp", "own_dns_query"))

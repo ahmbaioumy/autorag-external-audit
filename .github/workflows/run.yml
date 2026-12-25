@@ -6,7 +6,7 @@ on:
         description: number of databases, one job each
         default: '2'
       cases:
-        description: extra self-test cases, comma separated (off-user, off-private, off-network, fault)
+        description: extra self-test cases, comma separated (off-user, off-private, off-network, fault, bad-hash)
         default: ''
 permissions:
   contents: read
@@ -28,9 +28,10 @@ jobs:
           count = max(0, min(int(os.environ["JOBS"]), 20))
           rows = [{"n": n, "case": "normal", "args": ""} for n in range(1, count + 1)]
           known = {"off-user": "--disable user", "off-private": "--disable private",
-                   "off-network": "--disable network", "fault": "--fault"}
+                   "off-network": "--disable network", "fault": "--fault", "bad-hash": ""}
           for case in filter(None, (c.strip() for c in os.environ["CASES"].split(","))):
-              rows.append({"n": 1, "case": case, "args": known[case]})
+              # bad-hash is the third database of the setup: its source names a hash that does not match
+              rows.append({"n": 3 if case == "bad-hash" else 1, "case": case, "args": known[case]})
           print("list=" + json.dumps(rows))
           PY
   job:
@@ -60,21 +61,29 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           function Check($part) { if ($LASTEXITCODE) { throw "part $part failed" }; "part $part ok" }
-          python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt *> $null
+          # No file of the app repo is run here: its files are only read and copied.
+          python -I -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt *> $null
           Check 1
-          python -m playwright install chromium *> $null
+          python -I -m playwright install chromium *> $null
           Check 2
           New-Item -ItemType Directory C:\ar\app | Out-Null
           Copy-Item app-src\autorag, app-src\AutoRAG_Opus_Handoff, app-src\scripts C:\ar\app -Recurse
-          python -m venv C:\ar\venv
+          # The app's packages are placed by the runner's own pip. The app's Python is never started here, so no
+          # .pth file or installed module runs with these rights.
+          python -I -m venv --without-pip C:\ar\venv
           Check 3
-          $pip = 'C:\ar\venv\Scripts\python.exe'
-          & $pip -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-ci.txt *> $null
+          python -I runner\check_reqs.py C:\ar\app\autorag\requirements-ci.txt C:\ar\app\autorag\requirements-nodeps.txt
           Check 4
-          & $pip -m pip install -q --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-nodeps.txt *> $null
+          python -I -m pip install -q --no-cache-dir --ignore-installed --prefix C:\ar\venv --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-ci.txt *> $null
           Check 5
-          & C:\ar\app\scripts\web\fetch_htmx.ps1 *> $null
-          if (-not (Test-Path C:\ar\app\autorag\ui\static\htmx.min.js)) { throw 'part 6 failed' }
+          python -I -m pip install -q --no-cache-dir --ignore-installed --prefix C:\ar\venv --no-deps --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-nodeps.txt *> $null
+          Check 6
+          # the one page script the app needs: fixed address, hash kept here
+          $asset = Join-Path $env:RUNNER_TEMP 'htmx.download'
+          Invoke-WebRequest -Uri 'https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js' -OutFile $asset
+          if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne 'd6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717') { throw 'part 7 failed' }
+          Move-Item -LiteralPath $asset C:\ar\app\autorag\ui\static\htmx.min.js -Force
+          "part 7 ok"
       - name: step-2
         env:
           JOB_KEY: ${{ secrets.JOB_KEY }}

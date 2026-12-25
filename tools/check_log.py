@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "runner"))
 from practice import THEMES  # noqa: E402
@@ -24,11 +25,19 @@ text = "\n".join(logs).lower()
 words = {token for log in logs for token in re.findall(r"[A-Za-z0-9_\-]+", log)}
 
 groups = {
-    "questions": [i["q"] for d in bundle["databases"] for i in d["items"]],
+    "questions": [i["q"] for d in bundle["databases"] for i in d["items"] if "q" in i],
     "database names": [d["admin"]["name"] for d in bundle["databases"]],
-    "table names": [t for theme in THEMES.values() for t in (theme[0], theme[2], theme[4], theme[7])],
+    "table names": [t for theme in THEMES.values() for t in (theme[0], theme[2], theme[4], theme[7])] + ["stall_visit"],
     "addresses": ["http://127.0.0.1", "127.0.0.1:8765", ".db"],
+    "source addresses, files and hashes": sorted(
+        {v for d in bundle["databases"] if "source" in d
+         for s in (d["source"], d["source"].get("questions", {})) for k, v in s.items()
+         if k in ("url", "member", "sha256", "member_sha256")}),
 }
+source_zip = os.path.join(os.path.dirname(__file__), "..", "data", "dummy", "source.zip")
+if os.path.exists(source_zip):
+    with zipfile.ZipFile(source_zip) as z:
+        groups["questions"] += [q["question"] for q in json.loads(z.read("data/questions.json"))["set"]]
 hashes = set()
 answers = set()
 for path in result_paths:
@@ -36,9 +45,12 @@ for path in result_paths:
         result = json.load(f)
     hashes |= set(result.get("secret_hashes", []))
     for item in result.get("items", []):
-        shown = (item.get("answer") or {}).get("shown", "").strip()
-        if len(shown) > 5:
-            answers.add(shown)
+        rows = [item, item.get("after_update") or {}]
+        for row in rows + [path for r in rows for path in r.get("paths", [])]:
+            shown = (row.get("answer") or {}).get("shown", "").strip()
+            if len(shown) > 5:
+                answers.add(shown)
+            answers.update(c for c in row.get("choices_offered", []) if len(c) > 5)
 groups["answers"] = sorted(answers)
 for name, values in groups.items():
     hits = sum(1 for v in values if v.lower() in text)
