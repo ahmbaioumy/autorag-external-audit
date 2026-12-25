@@ -191,14 +191,17 @@ class Guard:
         self.block_network()
         time.sleep(3)
         after = report["after"] = self.probe("after", spec)
-        refused = ("ipv4", "ipv6_udp", "ipv6_tcp", "own_dns_query")
+        # A blocked TCP connect is refused by Windows (10013); a blocked UDP message is dropped without an error.
+        # The runner has no IPv6 internet: before the block a connect leaves and times out, after it is refused.
+        # The IPv6 UDP send is recorded only, because it shows no difference.
         report["checks"] = {
             "user": bool(self.user) and after["user"].lower() == USER and not after["admin"],
             "private": all(v["ok"] for v in control["read"].values())
             and all(not v["ok"] and v["error"] == "PermissionError" for v in after["read"].values()),
-            "network": all(before["net"][k]["ok"] for k in ("by_name", "ipv4", "ipv6_udp", "own_dns_query"))
-            and not any(v["ok"] for v in after["net"].values())
-            and all(after["net"][k]["code"] == 10013 for k in refused)
+            "network": all(before["net"][k]["ok"] for k in ("by_name", "ipv4", "own_dns_query"))
+            and before["net"]["ipv6_tcp"].get("error") == "TimeoutError"
+            and not any(after["net"][k]["ok"] for k in ("by_name", "ipv4", "ipv6_tcp", "own_dns_query"))
+            and all(after["net"][k]["code"] == 10013 for k in ("ipv4", "ipv6_tcp"))
             and before["loopback"]["ok"] and after["loopback"]["ok"],
         }
         return all(report["checks"].values()), report
