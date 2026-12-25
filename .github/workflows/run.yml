@@ -62,7 +62,8 @@ jobs:
           $script:part = 0
           function Run { $exe, $rest = $args; $script:part++; & $exe @rest *> $null; if ($LASTEXITCODE) { throw "part $script:part failed" }; "part $script:part ok" }
           Run python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
-          Run python -m playwright install chromium
+          python -m playwright install chromium 2>&1 | Select-Object -Last 15
+          if ($LASTEXITCODE) { throw 'browser install failed' }
           New-Item -ItemType Directory C:\ar\app | Out-Null
           'copy'
           Copy-Item app-src\autorag, app-src\AutoRAG_Opus_Handoff, app-src\scripts C:\ar\app -Recurse
