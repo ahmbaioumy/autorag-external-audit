@@ -59,18 +59,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $script:part = 0
-          function Run { $exe, $rest = $args; $script:part++; & $exe @rest *> $null; if ($LASTEXITCODE) { throw "part $script:part failed" }; "part $script:part ok" }
-          Run python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
-          python -m playwright install chromium 2>&1 | Select-Object -Last 15
-          if ($LASTEXITCODE) { throw 'browser install failed' }
+          function Check($part) { if ($LASTEXITCODE) { throw "part $part failed" }; "part $part ok" }
+          python -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt *> $null
+          Check 1
+          python -m playwright install chromium *> $null
+          Check 2
           New-Item -ItemType Directory C:\ar\app | Out-Null
-          'copy'
           Copy-Item app-src\autorag, app-src\AutoRAG_Opus_Handoff, app-src\scripts C:\ar\app -Recurse
-          Run python -m venv C:\ar\venv
+          python -m venv C:\ar\venv
+          Check 3
           $pip = 'C:\ar\venv\Scripts\python.exe'
-          Run $pip -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-ci.txt
-          Run $pip -m pip install -q --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-nodeps.txt
+          & $pip -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-ci.txt *> $null
+          Check 4
+          & $pip -m pip install -q --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-nodeps.txt *> $null
+          Check 5
           & C:\ar\app\scripts\web\fetch_htmx.ps1 *> $null
       - name: step-2
         env:
