@@ -18,9 +18,11 @@ V6_TARGET = "2001:db8:99::1"  # documentation address; a local route is made for
 
 
 def ps(script, env=None):
+    # the workflow's shell is PowerShell 7: its module path would break Windows PowerShell
+    base = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                            "$ErrorActionPreference='Stop';" + script],
-                          capture_output=True, text=True, env={**os.environ, **(env or {})})
+                          capture_output=True, text=True, env={**base, **(env or {})})
     if done.returncode:
         raise RuntimeError("powershell: " + script[:200] + "\n" + done.stdout + done.stderr)
     return done.stdout.strip()
@@ -37,6 +39,7 @@ class Guard:
         self.user = None  # the app user's name once made
         self.sid = ""
         self.dns = None
+        self.servers, self.upstream = [], ""
         self.python = os.path.join(ROOT, "venv", "Scripts", "python.exe")
 
     def prepare(self):
@@ -100,24 +103,52 @@ class Guard:
         # names are looked up by a system service, not by the app user: so the machine's name server is filtered
         upstream = ps("Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object ServerAddresses | "
                       "Where-Object { $_ -ne '127.0.0.1' } | Select-Object -First 1")
-        self.dns = subprocess.Popen([sys.executable, os.path.join(HERE, "dnsfilter.py"), upstream],
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if self.dns.stdout.readline().strip() != b"ready":
-            raise RuntimeError("name filter did not start")
-        ps("Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses -and $_.InterfaceAlias -notlike 'Loopback*' }"
-           " | ForEach-Object InterfaceIndex | Sort-Object -Unique | ForEach-Object {"
-           " Set-DnsClientServerAddress -InterfaceIndex $_ -ServerAddresses 127.0.0.1,::1 }; Clear-DnsClientCache")
+        self.upstream = upstream
+        self.start_filter()
+        # remember the name servers of each interface, to give them back exactly
+        self.servers = json.loads(ps(
+            "ConvertTo-Json -Compress @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { "
+            "$_.ServerAddresses -and $_.InterfaceAlias -notlike 'Loopback*' } | ForEach-Object { "
+            "@{ i = $_.InterfaceIndex; s = @($_.ServerAddresses) } })"))
+        for one in self.servers:
+            ps("Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses 127.0.0.1,::1" % one["i"])
+        ps("Clear-DnsClientCache")
 
     def restore(self):
         """Stop the app user's processes and give the runner its name server back, so that results can be uploaded."""
         if self.user:
             winuser.kill_user(self.user)
-        if self.dns:
+        if not self.dns:
+            return
+        for one in self.servers:
+            ps("Set-DnsClientServerAddress -InterfaceIndex %d -ResetServerAddresses" % one["i"])
+            ps("Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses %s" % (one["i"], ",".join(one["s"])))
+        ps("Clear-DnsClientCache")
+        # The filter is stopped only when names resolve without it: otherwise it stays and serves the upload.
+        for _ in range(10):
             try:
-                ps("Get-NetAdapter | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex "
-                   "-ResetServerAddresses }; Clear-DnsClientCache")
-            finally:
-                self.dns.kill()
+                socket.getaddrinfo("github.com", 443)
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise RuntimeError("names do not resolve after the restore")
+        self.dns.kill()
+        self.dns.wait()
+        try:
+            ps("Clear-DnsClientCache")
+            socket.getaddrinfo("results-receiver.actions.githubusercontent.com", 443)
+        except OSError:  # the restore did not take: start the filter again
+            self.log.append("restore failed, filter started again")
+            self.start_filter()
+            ps(";".join("Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses 127.0.0.1,::1" % one["i"]
+                        for one in self.servers) + ";Clear-DnsClientCache")
+
+    def start_filter(self):
+        self.dns = subprocess.Popen([sys.executable, os.path.join(HERE, "dnsfilter.py"), self.upstream],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if self.dns.stdout.readline().strip() != b"ready":
+            raise RuntimeError("name filter did not start")
 
     # ---- the check
     def probe(self, phase, spec, direct=False):
