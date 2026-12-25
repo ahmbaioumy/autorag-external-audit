@@ -3,8 +3,8 @@
 This repository runs an outside test of the app Auto-RAG on GitHub Actions.
 The test and the pass bars were fixed before any run.
 
-**State now:** trial stage. It only proves the pipeline, with invented dummy questions and a
-dummy target. The real app is not connected yet, and nothing here is a result.
+**State now:** trial stage. The driver operates the real app over small invented practice databases with dummy
+questions. Nothing here is a result.
 
 ## Method
 - See [METHOD.md](METHOD.md) and [BARS.md](BARS.md). Both are shortened; the bar values are identical
@@ -21,6 +21,20 @@ dummy target. The real app is not connected yet, and nothing here is a result.
 - Questions and the database list: encrypted (`data/input.bin`).
 - Raw results: uploaded only as encrypted files.
 - Expected answers: never uploaded. Grading is done away from GitHub.
+
+## Jobs and protections
+One job per database, all in parallel; the number of jobs is an input of the manual start. Before any question is
+decrypted, each job proves from inside the app's own Windows account that:
+- the app runs as a separate user without administrator rights;
+- that user cannot read the runner's files, the question file, the results folder or the memory of the process that
+  holds the key;
+- it cannot open outgoing connections (IPv4, IPv6, DNS), while 127.0.0.1 works.
+
+If a check fails, the job stops. Limits: system services of the runner are not blocked; the machine's name server is
+filtered so that only GitHub's and its storage hosts resolve; the user can read what any user may read in system and
+program folders; the runner has no IPv6 internet, so IPv6 is checked against a made-up local route.
+
+All screen steps and selectors are in [runner/screens.py](runner/screens.py).
 
 ## Encryption
 [PyNaCl](https://pynacl.readthedocs.io/) (libsodium), version and hashes pinned in `requirements.txt`.
