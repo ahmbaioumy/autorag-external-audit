@@ -7,7 +7,6 @@ import base64
 import hashlib
 import json
 import os
-import re
 import secrets
 import time
 import traceback
@@ -137,10 +136,7 @@ class Driver:
                 self.save()
 
         def first_admin():
-            found = re.search(r"[A-Za-z]:\\[^\n]*?\.json", ui.start_page())
-            if not found:
-                raise screens.StepFailed("the first-run page names no setup code file")
-            code = self.secret(json.loads(self.app.read_own_file(found.group(0)))["token"])
+            code = self.secret(json.loads(self.app.read_own_file(ui.setup_code_file()))["token"])
             ui.first_admin(code, admin_name, password)
 
         def build():

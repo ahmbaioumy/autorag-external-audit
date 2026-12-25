@@ -2,6 +2,7 @@
 
 `Screens` counts what a person would do: a click or a typed field. Opening the first address is not counted.
 """
+import re
 import time
 
 SEL = {
@@ -29,6 +30,7 @@ LABEL = {
     "build_ready": "The knowledge layer is ready.",
     "build_end": ("The knowledge layer is ready.", "The build stopped.", "The build did not finish."),
 }
+SETUP_CODE_FILE = r"on this computer: (.+?)\. Open it"  # how the first-run page names the file
 MODEL_MARK = None  # this version shows no mark per answer that says whether the AI model was used
 
 
@@ -63,6 +65,9 @@ class Screens:
 
     def nav(self, target):
         """Click the way to an admin page, through the admin start page when needed."""
+        address = re.search(r"href='([^']+)'", SEL[target]).group(1)
+        if self.page.url.split("?")[0] == self.base + address:
+            return
         if not self.locate(target).count():
             if not self.locate("nav_admin").count():
                 self.open("/chat")
@@ -73,10 +78,13 @@ class Screens:
         return self.locate("error_card").count() > 0
 
     # ---- steps
-    def start_page(self):
-        """The first page; it says where the setup code is."""
+    def setup_code_file(self):
+        """The first page says where the setup code is."""
         self.open("/")
-        return self.text()
+        found = re.search(SETUP_CODE_FILE, self.text())
+        if not found:
+            raise StepFailed("the first-run page names no setup code file")
+        return found.group(1)
 
     def first_admin(self, code, user, password):
         self.type("setup_code", code)
@@ -152,6 +160,7 @@ class Screens:
                 break
             self.page.wait_for_timeout(500)
         seconds = round(time.monotonic() - began, 1)
+        self.page.wait_for_timeout(3000)  # the page loads itself again when the build ends
         if LABEL["build_ready"] not in seen:
             raise StepFailed("build did not end ready: " + seen)
         return seconds, seen

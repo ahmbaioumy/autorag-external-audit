@@ -74,6 +74,7 @@ jobs:
           & $pip -m pip install -q --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r C:\ar\app\autorag\requirements-nodeps.txt *> $null
           Check 5
           & C:\ar\app\scripts\web\fetch_htmx.ps1 *> $null
+          if (-not (Test-Path C:\ar\app\autorag\ui\static\htmx.min.js)) { throw 'part 6 failed' }
       - name: step-2
         env:
           JOB_KEY: ${{ secrets.JOB_KEY }}

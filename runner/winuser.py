@@ -1,5 +1,6 @@
 """Start a process as another Windows user (the app user) and stop all of that user's processes."""
 import ctypes
+import os
 import subprocess
 from ctypes import wintypes as w
 
@@ -53,4 +54,7 @@ def spawn(user, password, argv, cwd):
 
 
 def kill_user(user):
-    subprocess.run(["taskkill", "/F", "/T", "/FI", "USERNAME eq %s" % user], capture_output=True)
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "Get-Process -IncludeUserName | Where-Object { $_.UserName -like '*\\%s' } | Stop-Process -Force" % user],
+                   capture_output=True, env=env, timeout=60)
