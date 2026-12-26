@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 import time
 import traceback
+from collections import Counter
 import urllib.error
 import urllib.request
 
@@ -112,8 +113,9 @@ def link_name(link):
 
 
 class Driver:
-    def __init__(self, setup, items, app, results, save, progress, fault, updates, daily_after=10, ai="off"):
-        self.ai, self.links, self.mode = ai, [], results.get("mode", "main")
+    def __init__(self, setup, items, app, results, save, progress, fault, updates, daily_after=10, ai="off", extra=()):
+        self.ai, self.links, self.mode = ai, {}, results.get("mode", "main")
+        self.extra = extra
         self.setup, self.items, self.app, self.updates = setup, items, app, updates
         self.daily_after, self.due = daily_after, None
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
@@ -144,6 +146,7 @@ class Driver:
         counts = results["admin_counts"]
         page = self.context()
         ui = screens.Screens(page, URL, counts)
+        ui.journal = results["admin_click_order"] = []
 
         def step(name, action):
             before, began = dict(counts), time.monotonic()
@@ -221,7 +224,7 @@ class Driver:
         step("table_links", lambda: self.read_and_reject(ui))
         step("figures", lambda: self.figures(ui))
         step("settle_links", lambda: self.settle_links(ui))
-        if self.mode != "links":
+        if self.mode != "links" or "ask" in self.extra:
             step("confirm", confirm)
             step("create_role", lambda: ui.create_role(self.role))
             step("create_user", lambda: ui.create_user(self.user_name, self.role, first_password))
@@ -233,51 +236,103 @@ class Driver:
         self.first_password = first_password
 
     # ---- links and figures: the administrator's decisions
-    def read_and_reject(self, ui):
-        """Read every listed link before any click on that page, judge it, and say No to those the rule rejects."""
-        decisions = self.results["decisions"]
+    def note_link(self, link, stage):
+        """Keep this reading of one link; a link not listed before gets a new row."""
+        row = self.links.get(link["reference"])
+        if row is None:
+            first = stage == "first"
+            row = self.links[link["reference"]] = {
+                "what": "table link", "accepted": False,
+                "without_confirmation": first and link["state"] == "unconfirmed",
+                "state_before": link["state"] if first else "not listed", "state_after": link["state"],
+                "action": "none", "readings": {}}
+            self.results["decisions"].append(row)
+        row["readings"][stage] = {key: link[key] for key in ("group", "state", "said", "buttons")}
+        return row
+
+    def judge_link(self, link, row):
+        """Put the rule's judgment of this reading into the row. A link the driver has said No to keeps its judgment."""
+        if row["action"] == "No clicked":
+            return
+        group = link["group"]
+        row.update({key: link[key] for key in ("child", "child_column", "parent", "parent_column", "group", "said",
+                                               "buttons")})
+        row.update(recommended=group in ("clear", "in_use"),
+                   warning=group in ("doubtful", "weak", "unusable", "unknown"), reason="", accepted=False)
+        readable = all(link_name(link))
+        if readable:
+            supports, why = admin_rule.judge(self.setup["database"], {**row, "warning": False})
+            readable = not why.startswith("table or column not found")
+        row["readable"] = readable
+        if not readable:  # composite, hidden or unknown names: the app's proposal stays, and is recorded
+            row.update(accepted=link["state"] in ("confirmed", "unconfirmed"),
+                       reason="the rule cannot be applied to this entry; the app's proposal is left")
+            return
+        row["data_supports"] = supports
+        row["accepted"], row["reason"] = admin_rule.judge(self.setup["database"], row)
+
+    def reject_link(self, ui, link, row):
+        if ui.decide_link(link["reference"], "reject"):
+            row["action"] = "No clicked"
+        else:
+            row["action"] = "the page offers no way to reject it"
+
+    def read_stage(self, ui, stage):
+        """Read the whole list again and count it, with the columns confirmed at this moment."""
         found = ui.read_links()
+        links = found["links"] if found else []
+        rows = [(link, self.note_link(link, stage)) for link in links]
+        columns = ui.read_columns()
+        self.results["link_stages"].append({
+            "stage": stage, "links": len(links), "groups": dict(Counter(k["group"] for k in links)),
+            "with_yes": sum("accept" in k["buttons"] for k in links),
+            "in_use": sum(k["state"] in ("confirmed", "unconfirmed") for k in links),
+            "columns": len(columns), "columns_confirmed": sum(c["confirmed"] for c in columns)})
+        return found, rows
+
+    def read_and_reject(self, ui):
+        """The first reading, before any click on that page. No is said here only to what the one click would confirm
+        against the rule; all else is decided on the second reading, after the columns."""
+        self.results["link_stages"] = []
+        found, rows = self.read_stage(ui, "first")
         if found is None:
-            decisions.append({"what": "table links", "decision": "none offered by the app's pages"})
+            self.results["decisions"].append({"what": "table links", "decision": "none offered by the app's pages"})
             return "none offered"
-        for link in found["links"]:
-            group = link["group"]
-            row = {"what": "table link", "child": link["child"], "child_column": link["child_column"],
-                   "parent": link["parent"], "parent_column": link["parent_column"], "accepted": False,
-                   "without_confirmation": link["state"] == "unconfirmed", "state_before": link["state"],
-                   "state_after": link["state"], "recommended": group in ("clear", "in_use"),
-                   "warning": group in ("doubtful", "weak", "unusable", "unknown"), "reason": "",
-                   "group": group, "said": link["said"], "buttons": link["buttons"], "action": "none"}
-            decisions.append(row)
-            self.links.append((link, row))
-            readable = all(link_name(link))
-            if readable:
-                supports, why = admin_rule.judge(self.setup["database"], {**row, "warning": False})
-                readable = not why.startswith("table or column not found")
-            row["readable"] = readable
-            if not readable:  # composite, hidden or unknown names: the app's proposal stays, and is recorded
-                row.update(accepted=link["state"] in ("confirmed", "unconfirmed"),
-                           reason="the rule cannot be applied to this entry; the app's proposal is left")
-                continue
-            row["data_supports"] = supports
-            row["accepted"], row["reason"] = admin_rule.judge(self.setup["database"], row)
         for way in found["ways"]:
-            decisions.append({"what": "usual way", **way, "decision": "left as the app proposes"})
-        for link, row in self.links:
-            if row["accepted"] or not row["readable"] or link["state"] == "rejected":
+            self.results["decisions"].append({"what": "usual way", **way, "decision": "left as the app proposes"})
+        for link, row in rows:
+            self.judge_link(link, row)
+            if link["group"] == "clear" and row["readable"] and not row["accepted"]:
+                self.reject_link(ui, link, row)
+        return "%d offered" % len(rows)
+
+    def decide_links(self, ui, stage):
+        """Read all links, apply the rule to this list, decide, and read what came of it."""
+        _found, rows = self.read_stage(ui, stage)
+        for link, row in rows:
+            self.judge_link(link, row)
+            state = link["state"]
+            if not row["readable"] or state == "rejected":
                 continue
-            if link["group"] in ("weak", "unusable"):
+            first = row["readings"].get("first", {}).get("state")
+            if row["accepted"]:
+                if state == "waiting":
+                    row["action"] = "Yes clicked" if ui.decide_link(link["reference"], "accept") else "no Yes offered"
+                elif state == "confirmed" and first == "waiting" and row["action"] == "none":
+                    row["action"] = "confirmed by the one click"
+            elif link["group"] in ("weak", "unusable"):
                 row["action"] = "left waiting"
-            elif ui.decide_link(link["reference"], "reject"):
-                row["action"] = "No clicked"
             else:
-                row["action"] = "the page offers no way to reject it"
-        return "%d offered" % len(found["links"])
+                self.reject_link(ui, link, row)
+        _found, rows = self.read_stage(ui, stage + "_decided")
+        now = {link["reference"]: link["state"] for link, _row in rows}
+        for reference, row in self.links.items():
+            row["state_after"] = now.get(reference, "gone")
 
     def figures(self, ui):
         """Set the listed choices where they differ, use the one click, and set again what it overwrote."""
-        listed = self.setup.get("figures", {}) if self.mode != "links" else {}
-        dates = self.setup.get("dates", {}) if self.mode != "links" else {}
+        listed = self.setup.get("figures", {})
+        dates = self.setup.get("dates", {})
         counts = self.results["admin_counts"]
         cards = {c["subject"]: c for c in ui.read_columns()}
         rows, wanted = {}, {}
@@ -304,9 +359,9 @@ class Driver:
         for subject in wanted:
             apply(subject)
         saved = None
-        waiting_clear = any(link["group"] == "clear" and row["action"] == "none" for link, row in self.links)
-        if waiting_clear or (self.mode != "links" and any(
-                not c["confirmed"] and c["selected"] != "hidden" for s, c in cards.items() if s not in wanted)):
+        waiting_clear = any(row.get("group") == "clear" and row["action"] == "none" for row in self.links.values())
+        if waiting_clear or any(
+                not c["confirmed"] and c["selected"] != "hidden" for s, c in cards.items() if s not in wanted):
             saved = ui.use_recommended()
         after = {c["subject"]: c for c in ui.read_columns()}
         for subject, (choice, date) in wanted.items():
@@ -324,22 +379,17 @@ class Driver:
         return "%d columns, %d set from the list, one click saved %s" % (len(rows), len(wanted), saved)
 
     def settle_links(self, ui):
-        """Say Yes to what still waits and passes the rule, then note every link's state."""
-        def states():
-            found = ui.read_links() or {"links": []}
-            return {k["reference"]: k["state"] for k in found["links"]}
+        """The second reading and decision. Where the columns changed nothing, and only on request (sample input),
+        once more after a second Build."""
+        self.decide_links(ui, "second")
 
-        now = states()
-        for link, row in self.links:
-            reference = link["reference"]
-            state = now.get(reference, "gone")
-            if row["accepted"] and state == "waiting" and row["readable"]:
-                row["action"] = "Yes clicked" if ui.decide_link(reference, "accept") else "no Yes offered"
-            elif state == "confirmed" and link["state"] == "waiting":
-                row["action"] = "confirmed by the one click"
-        now = states()
-        for link, row in self.links:
-            row["state_after"] = now.get(link["reference"], "gone")
+        def seen(stage):
+            return {ref: row["readings"].get(stage) for ref, row in self.links.items()}
+
+        if "rebuild" in self.extra and self.links and seen("first") == seen("second"):
+            seconds, said = ui.build()
+            self.results["second_build"] = {"seconds": seconds, "said": said}
+            self.decide_links(ui, "after_build")
         return "%d links" % len(self.links)
 
     # ---- the normal user
@@ -676,7 +726,7 @@ class Driver:
             self.browser = playwright.chromium.launch()
             try:
                 self.admin()
-                if self.mode == "links":
+                if self.mode == "links" and not self.items:
                     self.browser.close()
                     return True
                 self.session(self.first_password)
@@ -699,7 +749,7 @@ class Driver:
 
 
 def drive(database_entry, user, password, results, save, progress, fault, work, name_server, daily_after=10,
-          ai="off"):
+          ai="off", extra=()):
     setup = dict(database_entry["admin"])
     folder = os.path.join(ROOT, "data")
     items = [dict(item) for item in database_entry["items"]]
@@ -712,8 +762,10 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
             row["stages"] = {"set%d" % n: {"outcome": "test_fault", "evidence": "not reached"}
                              for n in range(1, len(updates) + 1)}
     links_only = results.get("mode") == "links"
-    if links_only:
-        items, results["items"] = [], []
+    if links_only:  # questions only on request, from the list kept for this mode
+        items = [dict(item) for item in database_entry.get("link_items", [])] if "ask" in extra else []
+        results["items"] = [{"n": item.get("n", position), "id": item.get("id"), "outcome": "test_fault",
+                             "evidence": "not reached"} for position, item in enumerate(items, 1)]
     results.update(updates=[], confirmed_choices={}, ai_model="not seen", observer_counts={"clicks": 0, "typed": 0})
     source = database_entry.get("source")
     if source:
@@ -750,7 +802,7 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
                 row.update(outcome="app_result", evidence="the app did not start")
             raise
         results["start_seconds"] = round(time.monotonic() - began, 1)
-        return Driver(setup, items, app, results, save, progress, fault, updates, daily_after, ai).run()
+        return Driver(setup, items, app, results, save, progress, fault, updates, daily_after, ai, extra).run()
     finally:
         results["total_seconds"] = round(time.monotonic() - began, 1)
         app.kill()

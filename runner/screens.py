@@ -113,6 +113,7 @@ class AppShowed(StepFailed):
 class Screens:
     def __init__(self, page, base, counts):
         self.page, self.base, self.counts = page, base, counts
+        self.journal = None  # a list: what is clicked, in order
 
     # ---- what a person does
     def open(self, path):
@@ -125,6 +126,9 @@ class Screens:
 
     def click(self, target):
         self.counts["clicks"] += 1
+        if self.journal is not None:
+            label = self.locate(target).first.inner_text(timeout=15000).strip()
+            self.journal.append("%s: %s" % (self.page.url[len(self.base):].split("?")[0], label[:80]))
         self.locate(target).first.click(timeout=15000)
         self.page.wait_for_load_state("load")
 
@@ -300,6 +304,8 @@ class Screens:
                 if value is not None and box.input_value() != value:
                     self.counts["clicks"] += 1
                     box.select_option(value)
+                    if self.journal is not None:
+                        self.journal.append("%s: select %s = %s" % (subject, name, value))
             self.click(form.locator("button[type=submit]"))
             if not self.refused():
                 return

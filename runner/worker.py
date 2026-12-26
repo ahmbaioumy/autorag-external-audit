@@ -105,13 +105,19 @@ def main(input_path, pubkey_path, out_dir, work):
             if places:
                 entry = only(entry, places)
                 results["repeat"] = {"places": places, "item_numbers": [i["n"] for i in entry["items"]]}
+            # extra steps of the links mode are for practice only, never part of a measurement
+            extra = tuple(e for e in start.get("extra", "").split(",") if e)
+            if extra and (bundle.get("kind") != "sample" or mode != "links"):
+                sys.exit(1)
+            if extra:
+                results["extra"] = list(extra)
             results.update(admin_steps=[], admin_counts={"clicks": 0, "typed": 0},
                            user_counts={"clicks": 0, "typed": 0}, proposals=[], decisions=[], build_seconds=None,
                            items=[], secret_hashes=[])
             save()
             results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,
                                                start["fault"], work, start["name_server"],
-                                               bundle.get("daily_after_minutes", 10), start["ai"])
+                                               bundle.get("daily_after_minutes", 10), start["ai"], extra)
     save()
     if not results["complete"]:
         sys.exit(1)

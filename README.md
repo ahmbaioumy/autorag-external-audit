@@ -21,7 +21,10 @@ Manual start with these inputs:
   `supplement` asks, applies change set 1, clicks "Update now", asks, applies change set 2, waits for the app's own
   daily schedule (time set during setup), and asks again. `links` builds a copy of each database that has the same
   tables, columns, declared types and rows but no primary key, foreign key, unique or index declaration, checks that,
-  decides the table links as in `main`, and signs out; no questions.
+  reads the links, takes the figure step as in `main`, reads all links again and decides on that second list, and
+  signs out; no questions.
+- `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
+  nothing about the links; `ask` creates a user with rights and asks a few invented questions that need a link.
 - `ai`: `off` (default) or `on`. The app's admin pages are read for an AI model and a switch for one, and what they
   show is recorded. If they offer neither, the result says "not available" for both values; if there is a model screen
   the driver does not know, the job stops as a test fault. Nothing is simulated.
@@ -35,7 +38,9 @@ file and position and a SHA-256 of the text, and the job reads the text from the
 
 Table links: the runner accepts a link the app offers only if the app recommends it or offers it without a warning,
 and the data supports it (every filled child value exists in a filled, unique parent column), computed from its own
-copy of the data. See [runner/admin_rule.py](runner/admin_rule.py). Every listed link is recorded with its state before
+copy of the data. See [runner/admin_rule.py](runner/admin_rule.py).
+The links are read before the figure step and again after it; the decision is made on the second reading (only what
+the one click would confirm against the rule is refused before it). Every listed link is recorded with its state before
 and after; an entry the rule cannot be applied to (a hidden or composite column) is left as the app proposes.
 
 Figures: the encrypted setup may hold, per database, a list written beforehand from the data alone: how a column is
