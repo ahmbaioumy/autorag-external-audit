@@ -327,18 +327,19 @@ class Driver:
         """Say Yes to what still waits and passes the rule, then note every link's state."""
         def states():
             found = ui.read_links() or {"links": []}
-            return {link_name(k): (k["state"], k["reference"]) for k in found["links"]}
+            return {k["reference"]: k["state"] for k in found["links"]}
 
         now = states()
         for link, row in self.links:
-            state, reference = now.get(link_name(link), ("gone", None))
+            reference = link["reference"]
+            state = now.get(reference, "gone")
             if row["accepted"] and state == "waiting" and row["readable"]:
                 row["action"] = "Yes clicked" if ui.decide_link(reference, "accept") else "no Yes offered"
             elif state == "confirmed" and link["state"] == "waiting":
                 row["action"] = "confirmed by the one click"
         now = states()
         for link, row in self.links:
-            row["state_after"] = now.get(link_name(link), ("gone", None))[0]
+            row["state_after"] = now.get(link["reference"], "gone")
         return "%d links" % len(self.links)
 
     # ---- the normal user

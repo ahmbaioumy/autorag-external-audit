@@ -44,7 +44,7 @@ LABEL = {
     "link_groups": {"doubtful": "Please decide", "clear": "Waiting, nothing speaks against them",
                     "weak": "Only the values overlap", "rejected": "Rejected links", "in_use": "Links in use",
                     "unusable": "Found, but the app cannot use them"},
-    "confirmed": "Confirmed", "answer_service": "Answer service",
+    "confirmed": "Confirmed", "answer_service": "Answer service", "hidden_column": "a hidden column of ",
 }
 MODEL_SCREEN = re.compile(r"/admin/(model|llm|ai)\b")  # an admin screen for choosing the AI model, if there is one
 MODEL_ADDRESSES = ("/admin/model", "/admin/llm", "/admin/ai")  # opened by address too: a screen need not be linked
@@ -90,6 +90,8 @@ READ_COLUMNS = """() => [...document.querySelectorAll("article.card")]
 def end_of(text):
     """"table.column" as the page writes one end of a link -> (table, column). A hidden column has no name here."""
     text = text.strip()
+    if text.startswith(LABEL["hidden_column"]):
+        return text[len(LABEL["hidden_column"]):].split(".")[-1], ""
     if "." not in text:
         return text, ""
     table, column = text.rsplit(".", 1)
@@ -453,7 +455,8 @@ class Screens:
         daily = self.locate("daily_time").input_value()
         return {"tables": tables, "sources_page": sources_page, "data": data, "rights": rights,
                 "users_page": users_page,
-                "links": {"%s.%s > %s.%s" % (k["child"], k["child_column"], k["parent"], k["parent_column"]):
+                "links": {"%s.%s > %s.%s%s" % (k["child"], k["child_column"], k["parent"], k["parent_column"],
+                          "" if k["child_column"] and k["parent_column"] else " " + k["reference"][:12]):
                           k["state"] for k in links},
                 "figures": {c["subject"]: c["selected"] if c["confirmed"] else "not confirmed" for c in columns},
                 "dates": {c["subject"]: c["date"] for c in columns if c["confirmed"] and c["date_options"]},

@@ -4,7 +4,7 @@ import random
 import sqlite3
 
 # theme -> (group table, its label, place table, its label, fact table, amount, count, extra table, its amount,
-#           log table whose place numbers do not all exist, helper table, the fact column that points to a helper)
+#           log table whose group numbers do not all exist, helper table, the fact column that points to a helper)
 THEMES = {
     "a": ("loaf_kind", "kind_label", "oven_branch", "town_label", "crumb_sale", "sale_amount", "loaves",
           "crew_wage", "wage_amount", "oven_log", "baker", "served_by"),
@@ -68,7 +68,7 @@ def make(path, theme, seed):
             {count} INTEGER, {amount} INTEGER);
         CREATE TABLE {extra} ({extra}_id INTEGER PRIMARY KEY, {extra}_date DATE,
             {place}_id INTEGER REFERENCES {place}({place}_id), {eamount} INTEGER);
-        CREATE TABLE {log} ({log}_id INTEGER PRIMARY KEY, {log}_date DATE, {place}_id INTEGER, minutes INTEGER);
+        CREATE TABLE {log} ({log}_id INTEGER PRIMARY KEY, {log}_date DATE, {group}_id INTEGER, minutes INTEGER);
         CREATE TABLE {helper} ({helper}_id INTEGER PRIMARY KEY, {helper}_label TEXT);
         ALTER TABLE {fact} ADD COLUMN paid_date DATE;
         ALTER TABLE {fact} ADD COLUMN rating INTEGER;
@@ -93,9 +93,9 @@ def make(path, theme, seed):
                      f"{served} = ? WHERE {fact}_id = ?",
                      [("+%d days" % more.randint(1, 45), more.randint(1, 5), "B%02d" % more.randint(1, 20),
                        more.choice(helpers), n) for n in range(1, 2001)])
-    # place numbers 5 and 6 do not exist: a link by name that the values do not support
+    # group numbers 6 and 7 do not exist: a link by name that the values do not support
     conn.executemany(f"INSERT INTO {log} VALUES (?,?,?,?)",
-                     [(n, (first + dt.timedelta(days=(n * 11) % 420)).isoformat(), more.randint(1, 6),
+                     [(n, (first + dt.timedelta(days=(n * 11) % 420)).isoformat(), more.randint(1, 7),
                        more.randint(5, 90)) for n in range(1, 241)])
     conn.commit()
     conn.close()
