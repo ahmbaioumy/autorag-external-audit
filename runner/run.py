@@ -83,7 +83,7 @@ def run(args):
                 job = new_job(child)
                 start = {"key": key, "job": args.job, "fault": args.fault,
                          "user": guard.user, "password": guard.password, "name_server": guard.upstream,
-                         "mode": args.mode, "commit": args.commit, "confirm": os.environ.get("CONFIRM", "")}
+                         "mode": args.mode, "commit": args.commit, "ai": args.ai, "repeat": args.repeat, "confirm": os.environ.get("CONFIRM", "")}
                 child.stdin.write((json.dumps(start) + "\n").encode())
                 child.stdin.close()
                 done = 0
@@ -134,10 +134,12 @@ def main():
     parser.add_argument("--pubkey", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--job", type=int, required=True)
-    parser.add_argument("--mode", choices=("load", "main", "supplement"), required=True)
+    parser.add_argument("--mode", choices=("load", "main", "supplement", "links"), required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--disable", choices=("none", "user", "private", "network"), default="none")
     parser.add_argument("--fault", action="store_true")
+    parser.add_argument("--ai", choices=("off", "on"), default="off")
+    parser.add_argument("--repeat", default="")
     parser.add_argument("--max-seconds", type=int, default=19800)
     args = parser.parse_args()
     try:

@@ -31,6 +31,8 @@ SEL = {
     "working": "#working", "error_card": ".error-card, .safety-stop", "send_failed": "#send-failed",
     "choice": ".choices button", "sources": ".source-card", "details": "details",
     "logout": "form[action='/logout'] button",
+    "recommended": "form[action='/admin/data/recommended'] button",
+    "column_form": "form[action='/admin/data/column']",
 }
 LABEL = {
     "connected": "Connection works and the account cannot write.",
@@ -38,11 +40,64 @@ LABEL = {
     "build_end": ("The knowledge layer is ready.", "The build stopped.", "The build did not finish."),
     "update_running": "An update is running.",
     "update_trigger": {"now": "By hand", "daily": "Daily schedule"},
+    # the headings of the link lists, by how they start
+    "link_groups": {"doubtful": "Please decide", "clear": "Waiting, nothing speaks against them",
+                    "weak": "Only the values overlap", "rejected": "Rejected links", "in_use": "Links in use",
+                    "unusable": "Found, but the app cannot use them"},
+    "confirmed": "Confirmed", "answer_service": "Answer service",
 }
 MODEL_SCREEN = re.compile(r"/admin/(model|llm|ai)\b")  # an admin screen for choosing the AI model, if there is one
+MODEL_ADDRESSES = ("/admin/model", "/admin/llm", "/admin/ai")  # opened by address too: a screen need not be linked
 SETUP_CODE_FILE = r"on this computer: (.+?)\. Open it"  # how the first-run page names the file
 MODEL_MARK = None  # this version shows no mark per answer that says whether the AI model was used
-LINK_PROPOSALS = None  # this version's pages offer no table link to accept or reject
+
+# What the pages list, read in one go; reading changes nothing.
+READ_LINKS = """() => {
+  if (!document.querySelector("h2#links")) return null;
+  const heading = li => {
+    const fold = li.closest("details");
+    if (fold) return fold.querySelector("summary").textContent;
+    let e = li.parentElement.previousElementSibling;
+    while (e && e.tagName !== "H3") e = e.previousElementSibling;
+    return e ? e.textContent : "";
+  };
+  return {
+    links: [...document.querySelectorAll("li[data-state]")].map(li => {
+      const p = li.querySelectorAll(":scope > p");
+      return {reference: li.dataset.reference, state: li.dataset.state, heading: heading(li),
+              ends: p[0] ? p[0].textContent : "", said: p[1] ? p[1].textContent : "",
+              buttons: [...li.querySelectorAll("input[name=choice]")].map(i => i.value)};
+    }),
+    ways: [...document.querySelectorAll("li[data-way]")].map(li => ({
+      subject: li.dataset.way, question: li.querySelector("label").textContent,
+      chosen: li.querySelector("select").value,
+      options: [...li.querySelectorAll("option")].map(o => ({value: o.value, label: o.textContent}))}))
+  };
+}"""
+READ_COLUMNS = """() => [...document.querySelectorAll("article.card")]
+  .filter(a => a.querySelector("form[action='/admin/data/column']")).map(a => {
+    const f = a.querySelector("form"), p = a.querySelectorAll(":scope > p");
+    const choice = f.querySelector("select[name=choice]"), date = f.querySelector("select[name=time_column]");
+    return {subject: f.querySelector("input[name=subject]").value, selected: choice.value,
+            options: [...choice.options].map(o => o.value), reason: p[1] ? p[1].textContent : "",
+            status: p[2] ? p[2].textContent : "", name: f.querySelector("input[name=name]").value,
+            words: f.querySelector("input[name=words]").value,
+            date_options: date ? [...date.options].map(o => o.value).filter(v => v) : [],
+            date: date ? date.value : ""};
+  })"""
+
+
+def end_of(text):
+    """"table.column" as the page writes one end of a link -> (table, column). A hidden column has no name here."""
+    text = text.strip()
+    if "." not in text:
+        return text, ""
+    table, column = text.rsplit(".", 1)
+    return table.split(".")[-1], column
+
+
+def quoted(value):
+    return "'%s'" % value.replace("\\", "\\\\").replace("'", "\\'")
 
 
 class StepFailed(Exception):
@@ -187,13 +242,93 @@ class Screens:
         return {"columns": rows, "bindings_and_undecided": self.locate("data_items").all_inner_texts(),
                 "open": self.locate("confirm_data").count() > 0, "page": self.text()}
 
-    def link_proposals(self):
-        """Table links the app offers for a decision: {child, child_column, parent, parent_column, recommended,
-        warning}. None: this version offers none, so there is nothing to read."""
-        return LINK_PROPOSALS
+    # ---- table links and figures (the same page)
+    def data_page(self):
+        self.page.wait_for_load_state("load")
+        self.nav("nav_data")
+        if self.refused():  # a refusal page stands at this address: read the page again
+            self.open("/admin/data")
 
-    def accept_link(self, link):
-        raise StepFailed("no way is known to accept a table link on this page")
+    def read_links(self):
+        """None: the page has no links part. Else {"links": [...], "ways": [...]}."""
+        self.data_page()
+        found = self.page.evaluate(READ_LINKS)
+        if found is None:
+            return None
+        for link in found["links"]:
+            link["group"] = next((g for g, start in LABEL["link_groups"].items()
+                                  if link["heading"].strip().startswith(start)), "unknown")
+            ends = link["ends"].split(": ", 1)[-1].split("\u2192")
+            if len(ends) == 2:
+                (link["child"], link["child_column"]), (link["parent"], link["parent_column"]) = map(end_of, ends)
+            else:
+                link.update(child="", child_column="", parent="", parent_column="")
+        return found
+
+    def decide_link(self, reference, choice):
+        """Yes (accept) or No (reject) on one link; a folded list is opened first. Read again after a refusal."""
+        for _attempt in range(2):
+            self.data_page()
+            item = self.page.locator("li[data-reference=%s]" % quoted(reference))
+            button = item.locator("form:has(input[name=choice][value='%s']) button" % choice)
+            if not button.count():
+                return False
+            if not button.first.is_visible():
+                self.click(self.page.locator("details").filter(has=item).locator("summary"))
+            self.click(button)
+            if not self.refused():
+                return True
+        raise AppShowed("the link decision was refused twice: " + self.text()[:300])
+
+    def read_columns(self):
+        self.data_page()
+        cards = self.page.evaluate(READ_COLUMNS)
+        for card in cards:
+            card["confirmed"] = card["status"].strip().startswith(LABEL["confirmed"])
+        return cards
+
+    def set_column(self, subject, choice, date=None):
+        """One card: pick the choice (and the date column), then Save. Nothing is typed."""
+        for _attempt in range(2):
+            self.data_page()
+            form = self.page.locator(SEL["column_form"]).filter(
+                has=self.page.locator("input[name=subject][value=%s]" % quoted(subject)))
+            for name, value in (("choice", choice), ("time_column", date)):
+                box = form.locator("select[name=%s]" % name)
+                if value is not None and box.input_value() != value:
+                    self.counts["clicks"] += 1
+                    box.select_option(value)
+            self.click(form.locator("button[type=submit]"))
+            if not self.refused():
+                return
+        raise AppShowed("the column choice was refused twice: " + self.text()[:300])
+
+    def use_recommended(self):
+        """The one button for all clear figures and links. Returns how many the page says it saved, None: no button."""
+        for _attempt in range(2):
+            self.data_page()
+            if not self.locate("recommended").count():
+                return None
+            self.click("recommended")
+            if not self.refused():
+                found = re.search(r"[?&]all=(\d+)", self.page.url)
+                return int(found.group(1)) if found else 0
+        raise AppShowed("the recommended choices were refused twice: " + self.text()[:300])
+
+    # ---- the AI model
+    def model_seen(self):
+        """What the admin's pages say about an AI model. Nothing is changed."""
+        links = self.admin_links()
+        screens_found = [a for a in links if MODEL_SCREEN.match(a)]
+        statuses = {}
+        for address in MODEL_ADDRESSES:
+            response = self.open(address)
+            statuses[address] = response.status if response else None
+        self.open("/status")
+        lines = [line.strip() for line in self.text().splitlines() if line.strip()]
+        said = next((" ".join(lines[i:i + 2]) for i, line in enumerate(lines)
+                     if line.startswith(LABEL["answer_service"])), "")
+        return {"admin_links": links, "model_screens": screens_found, "addresses": statuses, "status_line": said}
 
     def confirm_proposals(self):
         self.click("confirm_data")
@@ -284,11 +419,21 @@ class Screens:
         for pair in article.locator(SEL["sources"] + " > div").all():
             facts[pair.locator("dt").text_content().strip()] = pair.locator("dd").text_content().strip()
         values = article.locator(".answer-text, .answer-table")
+
+        def texts(selector):
+            return [t.strip() for t in article.locator(selector).all_text_contents()]
+
         return {"kind": (card.get_attribute("class") or "").split()[-1],
                 "shown": values.first.inner_text() if values.count() else card.inner_text(),
-                "card_text": card.text_content(), "source_facts": facts,
+                "card_text": card.text_content(), "visible_text": card.inner_text(), "source_facts": facts,
                 "details": article.locator(SEL["details"]).all_text_contents(),
-                "choices": article.locator(SEL["choice"]).all_inner_texts()}
+                "choices": article.locator(SEL["choice"]).all_inner_texts(),
+                "title": texts(".card-title"), "figure_name": texts(".number-label"),
+                "figure": texts(".number-value"),
+                "table": [row.locator("th, td").all_text_contents()
+                          for row in article.locator(".answer-table tr").all()],
+                "notes": texts(".answer-notes li"), "notices": texts("p.notice"),
+                "message_id": texts(".message-id code"), "model_mark": MODEL_MARK}
 
     # ---- what the admin has confirmed, read without changing anything
     def confirmed(self, role):
@@ -297,12 +442,23 @@ class Screens:
         sources_page = self.text()
         self.open("/admin/data")
         data = self.proposals()
+        links = (self.read_links() or {}).get("links", [])
+        columns = self.read_columns()
         self.open("/admin/users")
         form = self.locate("rights_form").filter(has=self.page.locator("input[name=role][value='%s']" % role))
         rights = {box.get_attribute("name")[len("r:"):]: box.is_checked()
                   for box in form.locator("input[type=checkbox]").all()}
+        users_page = self.text()
+        self.update_page()
+        daily = self.locate("daily_time").input_value()
         return {"tables": tables, "sources_page": sources_page, "data": data, "rights": rights,
-                "users_page": self.text()}
+                "users_page": users_page,
+                "links": {"%s.%s > %s.%s" % (k["child"], k["child_column"], k["parent"], k["parent_column"]):
+                          k["state"] for k in links},
+                "figures": {c["subject"]: c["selected"] if c["confirmed"] else "not confirmed" for c in columns},
+                "dates": {c["subject"]: c["date"] for c in columns if c["confirmed"] and c["date_options"]},
+                "names": {c["subject"]: c["name"] for c in columns if c["confirmed"]},
+                "daily_time": daily}
 
     def admin_links(self):
         self.open("/admin")

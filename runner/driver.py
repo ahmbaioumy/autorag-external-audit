@@ -95,8 +95,25 @@ def page_text(page):
         return ""
 
 
+class NotConfirmed(screens.StepFailed):
+    """The page cannot show that a condition of the run holds: a test fault, not an app result."""
+
+
+USED = ("sum", "avg", "last")  # figure choices that count over a date column
+
+
+def listed_value(listed, subject):
+    """The list's entry for "table.column"; the page may write a longer name in front."""
+    return next((value for key, value in listed.items() if subject == key or subject.endswith("." + key)), None)
+
+
+def link_name(link):
+    return tuple(link[k] for k in ("child", "child_column", "parent", "parent_column"))
+
+
 class Driver:
-    def __init__(self, setup, items, app, results, save, progress, fault, updates, daily_after=10):
+    def __init__(self, setup, items, app, results, save, progress, fault, updates, daily_after=10, ai="off"):
+        self.ai, self.links, self.mode = ai, [], results.get("mode", "main")
         self.setup, self.items, self.app, self.updates = setup, items, app, updates
         self.daily_after, self.due = daily_after, None
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
@@ -137,7 +154,9 @@ class Driver:
                 row["ok"] = True
             except Exception as error:
                 row["error"] = traceback.format_exc()
-                if isinstance(error, screens.AppShowed) or ui.refused() or not self.app.alive():
+                if isinstance(error, NotConfirmed):
+                    self.blocked_as = "test_fault"
+                elif isinstance(error, screens.AppShowed) or ui.refused() or not self.app.alive():
                     self.blocked_as = "app_result"
                 elif isinstance(error, screens.StepFailed):
                     self.blocked_as = "unclear"
@@ -156,17 +175,18 @@ class Driver:
             results["build_seconds"] = seconds
             return said
 
-        def links():
-            offered = ui.link_proposals()
-            if offered is None:
-                results["decisions"].append({"what": "table links", "decision": "none offered by the app's pages"})
-                return "none offered"
-            for link in offered:
-                accept, reason = admin_rule.judge(setup["database"], link)
-                results["decisions"].append({"what": "table link", **link, "accepted": accept, "reason": reason})
-                if accept:
-                    ui.accept_link(link)
-            return "%d offered" % len(offered)
+        def ai_model():
+            seen = ui.model_seen()
+            row = results["ai_model_detail"] = {"requested": self.ai, "model_name": None,
+                                                "answer_mark": "none on the answer page", **seen}
+            results["ai_model"] = "not available"
+            found = seen["model_screens"] or [a for a, status in seen["addresses"].items() if status == 200]
+            if found:
+                results["ai_model"] = "not seen"
+                raise NotConfirmed("a model screen exists that this driver does not know: %s" % found)
+            row["reason"] = ("no admin page offers an AI model or a switch for one, and nothing marks an answer; "
+                             "so it cannot be switched on from the app's pages")
+            return "not available (%s requested)" % self.ai
 
         def set_update():
             ui.nav("nav_update")
@@ -194,20 +214,132 @@ class Driver:
 
         step("first_admin", first_admin)
         step("admin_sign_in", lambda: ui.sign_in(admin_name, password))
+        step("ai_model", ai_model)
         step("connect", lambda: ui.connect(setup["name"], setup["database"]))
         step("choose_tables", tables)
         step("build", build)
-        step("table_links", links)
-        step("confirm", confirm)
-        step("create_role", lambda: ui.create_role(self.role))
-        step("create_user", lambda: ui.create_user(self.user_name, self.role, first_password))
-        step("rights", rights)
+        step("table_links", lambda: self.read_and_reject(ui))
+        step("figures", lambda: self.figures(ui))
+        step("settle_links", lambda: self.settle_links(ui))
+        if self.mode != "links":
+            step("confirm", confirm)
+            step("create_role", lambda: ui.create_role(self.role))
+            step("create_user", lambda: ui.create_user(self.user_name, self.role, first_password))
+            step("rights", rights)
         if self.updates:
-            results["admin_steps"].append({"step": "choose_ai_model", "ok": False, "detail": "not available"})
             step("set_update", set_update)
         step("admin_sign_out", ui.log_out)
         page.context.close()
         self.first_password = first_password
+
+    # ---- links and figures: the administrator's decisions
+    def read_and_reject(self, ui):
+        """Read every listed link before any click on that page, judge it, and say No to those the rule rejects."""
+        decisions = self.results["decisions"]
+        found = ui.read_links()
+        if found is None:
+            decisions.append({"what": "table links", "decision": "none offered by the app's pages"})
+            return "none offered"
+        for link in found["links"]:
+            group = link["group"]
+            row = {"what": "table link", "child": link["child"], "child_column": link["child_column"],
+                   "parent": link["parent"], "parent_column": link["parent_column"], "accepted": False,
+                   "without_confirmation": link["state"] == "unconfirmed", "state_before": link["state"],
+                   "state_after": link["state"], "recommended": group in ("clear", "in_use"),
+                   "warning": group in ("doubtful", "weak", "unusable", "unknown"), "reason": "",
+                   "group": group, "said": link["said"], "buttons": link["buttons"], "action": "none"}
+            decisions.append(row)
+            self.links.append((link, row))
+            readable = all(link_name(link))
+            if readable:
+                supports, why = admin_rule.judge(self.setup["database"], {**row, "warning": False})
+                readable = not why.startswith("table or column not found")
+            row["readable"] = readable
+            if not readable:  # composite, hidden or unknown names: the app's proposal stays, and is recorded
+                row.update(accepted=link["state"] in ("confirmed", "unconfirmed"),
+                           reason="the rule cannot be applied to this entry; the app's proposal is left")
+                continue
+            row["data_supports"] = supports
+            row["accepted"], row["reason"] = admin_rule.judge(self.setup["database"], row)
+        for way in found["ways"]:
+            decisions.append({"what": "usual way", **way, "decision": "left as the app proposes"})
+        for link, row in self.links:
+            if row["accepted"] or not row["readable"] or link["state"] == "rejected":
+                continue
+            if link["group"] in ("weak", "unusable"):
+                row["action"] = "left waiting"
+            elif ui.decide_link(link["reference"], "reject"):
+                row["action"] = "No clicked"
+            else:
+                row["action"] = "the page offers no way to reject it"
+        return "%d offered" % len(found["links"])
+
+    def figures(self, ui):
+        """Set the listed choices where they differ, use the one click, and set again what it overwrote."""
+        listed = self.setup.get("figures", {}) if self.mode != "links" else {}
+        dates = self.setup.get("dates", {}) if self.mode != "links" else {}
+        counts = self.results["admin_counts"]
+        cards = {c["subject"]: c for c in ui.read_columns()}
+        rows, wanted = {}, {}
+        for subject, card in cards.items():
+            value = listed_value(listed, subject)
+            choice = card["selected"] if value is None else "hidden" if value == "none" else value
+            table = subject.rsplit(".", 1)[0].split(".")[-1]
+            date = next((d for d in card["date_options"] if dates.get(table) in (d, d.split(".")[-1])), None) \
+                if choice in USED else None
+            row = rows[subject] = {"what": "figure", "column": subject, "proposal": card["selected"], "listed": value,
+                                   "options": card["options"], "date_options": card["date_options"],
+                                   "reason": card["reason"], "status_before": card["status"], "clicks": 0,
+                                   "overwritten": False}
+            if choice not in card["options"]:
+                row["cannot_express"] = True
+            elif choice != card["selected"] or (date and date != card["date"]):
+                wanted[subject] = (choice, date)
+
+        def apply(subject):
+            before = counts["clicks"]
+            ui.set_column(subject, *wanted[subject])
+            rows[subject]["clicks"] += counts["clicks"] - before
+
+        for subject in wanted:
+            apply(subject)
+        saved = None
+        waiting_clear = any(link["group"] == "clear" and row["action"] == "none" for link, row in self.links)
+        if waiting_clear or (self.mode != "links" and any(
+                not c["confirmed"] and c["selected"] != "hidden" for s, c in cards.items() if s not in wanted)):
+            saved = ui.use_recommended()
+        after = {c["subject"]: c for c in ui.read_columns()}
+        for subject, (choice, date) in wanted.items():
+            card = after.get(subject, {})
+            if card.get("selected") != choice or not card.get("confirmed") or (date and card.get("date") != date):
+                rows[subject]["overwritten"] = True
+                apply(subject)
+        final = {c["subject"]: c for c in ui.read_columns()}
+        for subject, row in rows.items():
+            card = final.get(subject, {})
+            row.update(final=card.get("selected") if card.get("confirmed") else "not confirmed",
+                       date=card.get("date", ""))
+        self.results["decisions"].extend(rows.values())
+        self.results["decisions"].append({"what": "one click", "page_says_saved": saved})
+        return "%d columns, %d set from the list, one click saved %s" % (len(rows), len(wanted), saved)
+
+    def settle_links(self, ui):
+        """Say Yes to what still waits and passes the rule, then note every link's state."""
+        def states():
+            found = ui.read_links() or {"links": []}
+            return {link_name(k): (k["state"], k["reference"]) for k in found["links"]}
+
+        now = states()
+        for link, row in self.links:
+            state, reference = now.get(link_name(link), ("gone", None))
+            if row["accepted"] and state == "waiting" and row["readable"]:
+                row["action"] = "Yes clicked" if ui.decide_link(reference, "accept") else "no Yes offered"
+            elif state == "confirmed" and link["state"] == "waiting":
+                row["action"] = "confirmed by the one click"
+        now = states()
+        for link, row in self.links:
+            row["state_after"] = now.get(link_name(link), ("gone", None))[0]
+        return "%d links" % len(self.links)
 
     # ---- the normal user
     def session(self, password=None):
@@ -371,6 +503,7 @@ class Driver:
         """Stage 0 is the start; stages 1 and 2 (after each change set) are kept beside it. The log shows only the
         place in this job's list and the seconds; the item number stays in the encrypted result."""
         kept = self.results["items"][position - 1]
+        place = self.items[position - 1].get("place", position)  # a repeat keeps the place in the job's full list
         if stage:
             kept["stages"]["set%d" % stage] = row
         else:
@@ -378,7 +511,7 @@ class Driver:
                 row["stages"] = kept["stages"]
             self.results["items"][position - 1] = row
         self.save()
-        self.progress(stage * 1000 + position, row["seconds"])
+        self.progress(stage * 1000 + place, row["seconds"])
 
     # ---- the update round
     def source_facts(self):
@@ -515,12 +648,10 @@ class Driver:
     def note_admin_pages(self):
         try:
             page, ui = self.admin_screens()
-            links = self.results["admin_pages"] = ui.admin_links()
-            self.results["ai_model"] = ("a screen exists, not driven" if any(map(screens.MODEL_SCREEN.match, links))
-                                        else "not available")
+            self.results["admin_pages"] = ui.admin_links()
             page.context.close()
         except Exception:
-            self.results["ai_model"] = "not seen: " + traceback.format_exc()
+            self.results["admin_pages"] = "not seen: " + traceback.format_exc()
 
     def ask_all(self, stage):
         for position, item in enumerate(self.items, 1):
@@ -544,19 +675,21 @@ class Driver:
             self.browser = playwright.chromium.launch()
             try:
                 self.admin()
+                if self.mode == "links":
+                    self.browser.close()
+                    return True
                 self.session(self.first_password)
                 self.results["status_page"] = self.ui.status()
             except Exception:
                 # the flow is blocked: say whose fault it is, for every question
-                self.results["blocked"] = traceback.format_exc()
+                self.results.update(blocked=traceback.format_exc(), outcome=self.blocked_as)
                 for position, item in enumerate(self.items, 1):
                     self.add({"n": item.get("n", position), "id": item.get("id"), "seconds": 0.0,
                               "outcome": self.blocked_as,
                               "evidence": "the flow before the questions did not complete"}, position)
                 return False
-            if self.updates:
-                self.note_admin_pages()
-                self.snapshot_choices("after_setup")
+            self.note_admin_pages()
+            self.snapshot_choices("after_setup")
             self.ask_all(0)
             if self.updates:
                 self.update_round()
@@ -564,7 +697,8 @@ class Driver:
         return True
 
 
-def drive(database_entry, user, password, results, save, progress, fault, work, name_server, daily_after=10):
+def drive(database_entry, user, password, results, save, progress, fault, work, name_server, daily_after=10,
+          ai="off"):
     setup = dict(database_entry["admin"])
     folder = os.path.join(ROOT, "data")
     items = [dict(item) for item in database_entry["items"]]
@@ -576,6 +710,9 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
         for row in results["items"]:
             row["stages"] = {"set%d" % n: {"outcome": "test_fault", "evidence": "not reached"}
                              for n in range(1, len(updates) + 1)}
+    links_only = results.get("mode") == "links"
+    if links_only:
+        items, results["items"] = [], []
     results.update(updates=[], confirmed_choices={}, ai_model="not seen", observer_counts={"clicks": 0, "typed": 0})
     source = database_entry.get("source")
     if source:
@@ -593,6 +730,15 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
         setup["database"] = os.path.join(folder, setup["name"] + ".db")
         practice.make(setup["database"], database_entry["theme"], database_entry["seed"])
         fetch.texts(items, None, {})
+    if links_only:  # the same rows, with no key, unique or index declaration left
+        keyless = os.path.join(folder, "keyless.db")
+        left = results["keys_removed"] = practice.without_keys(setup["database"], keyless)
+        os.remove(setup["database"])
+        setup["database"] = keyless
+        if left["primary_keys"] or left["foreign_keys"] or left["indexes"] or not left["rows_equal"]:
+            results.update(blocked="the copy has key declarations left or lost rows", outcome="test_fault")
+            save()
+            return False
     app = App(user, password)
     began = time.monotonic()
     try:
@@ -603,7 +749,7 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
                 row.update(outcome="app_result", evidence="the app did not start")
             raise
         results["start_seconds"] = round(time.monotonic() - began, 1)
-        return Driver(setup, items, app, results, save, progress, fault, updates, daily_after).run()
+        return Driver(setup, items, app, results, save, progress, fault, updates, daily_after, ai).run()
     finally:
         results["total_seconds"] = round(time.monotonic() - began, 1)
         app.kill()

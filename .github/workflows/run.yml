@@ -8,9 +8,9 @@ on:
         options: [sample, main]
         default: sample
       mode:
-        description: load = check the download and every hash without the app; main, supplement = drive the app
+        description: load = check the download and every hash without the app; main, supplement, links = drive the app
         type: choice
-        options: [load, main, supplement]
+        options: [load, main, supplement, links]
         default: load
       commit:
         description: app commit, full 40-character id
@@ -24,6 +24,14 @@ on:
       spacing:
         description: seconds between the job starts
         default: '0'
+      ai:
+        description: AI model of the app; recorded from the app's admin pages
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
+      repeat:
+        description: places in the job's list to ask again, for example 3,7 (main and supplement)
+        default: ''
       cases:
         description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash)
         default: ''
@@ -46,6 +54,7 @@ jobs:
           CONFIRM: ${{ inputs.confirm }}
           JOBS: ${{ inputs.jobs }}
           CASES: ${{ inputs.cases }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, re, sys
@@ -54,12 +63,16 @@ jobs:
           def stop(why):
               print(why, file=sys.stderr)
               sys.exit(1)
-          if part not in ("sample", "main") or mode not in ("load", "main", "supplement"):
+          if part not in ("sample", "main") or mode not in ("load", "main", "supplement", "links"):
               stop("unknown set or mode")
           if not re.fullmatch("[0-9a-f]{40}", commit):
               stop("the commit must be a full 40-character id")
           if part == "main" and mode != "load" and os.environ["CONFIRM"] != "MEASURE":
               stop("a measurement needs the confirmation word; nothing was started")
+          repeat = os.environ["REPEAT"]
+          if repeat and (mode not in ("main", "supplement")
+                         or not re.fullmatch("[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*", repeat)):
+              stop("repeat takes places such as 3,7, for main or supplement")
           if part == "main" and cases:
               stop("self-test cases are for the sample set only")
           count = max(0, min(int(os.environ["JOBS"]), 20))
@@ -133,6 +146,8 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
           CONFIRM: ${{ inputs.confirm }}
           SPACING: ${{ inputs.spacing }}
+          AI: ${{ inputs.ai }}
+          REPEAT: ${{ inputs.repeat }}
           JOB_NUMBER: ${{ matrix.n }}
           JOB_ARGS: ${{ matrix.args }}
         shell: pwsh
@@ -142,13 +157,13 @@ jobs:
           if ($env:SET -eq 'main') { $in = 'data/input.bin'; $pub = 'data/output.pub' }
           else { $in = 'data/sample.bin'; $pub = 'data/sample.pub' }
           $limit = if ($env:MODE -eq 'load') { 1500 } else { 19800 }
-          python runner/run.py --input $in --pubkey $pub --out out --job $env:JOB_NUMBER --mode $env:MODE --commit $env:COMMIT --max-seconds $limit @more
+          python runner/run.py --input $in --pubkey $pub --out out --job $env:JOB_NUMBER --mode $env:MODE --commit $env:COMMIT --ai $env:AI --repeat="$env:REPEAT" --max-seconds $limit @more
           exit $LASTEXITCODE
       - name: step-3
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: output-${{ matrix.n }}-${{ matrix.case }}
+          name: output-${{ matrix.n }}-${{ matrix.case }}${{ inputs.repeat != '' && '-repeat' || '' }}
           path: out/*.bin
           if-no-files-found: ignore
           retention-days: 30

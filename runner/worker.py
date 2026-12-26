@@ -33,6 +33,16 @@ def select(bundle, mode, number):
     return entry
 
 
+def only(entry, places):
+    """A repeat: the job's items at the given places (1 = first), each keeping its item number and its place."""
+    chosen = []
+    for place in places:
+        item = dict(entry["items"][place - 1])
+        item.update(n=item.get("n", place), place=place)
+        chosen.append(item)
+    return {**entry, "items": chosen}
+
+
 def load_check(bundle, number, work, name_server):
     """Download, decrypt and check every hash. No app. The database stays in the runner's own folder. Counts only."""
     entry = bundle["databases"][number - 1]
@@ -91,13 +101,17 @@ def main(input_path, pubkey_path, out_dir, work):
             if bundle.get("kind") != "sample" and start["confirm"] != CONFIRM_WORD:
                 sys.exit(1)
             entry = select(bundle, mode, start["job"])
+            places = [int(p) for p in start["repeat"].split(",") if p]
+            if places:
+                entry = only(entry, places)
+                results["repeat"] = {"places": places, "item_numbers": [i["n"] for i in entry["items"]]}
             results.update(admin_steps=[], admin_counts={"clicks": 0, "typed": 0},
                            user_counts={"clicks": 0, "typed": 0}, proposals=[], decisions=[], build_seconds=None,
                            items=[], secret_hashes=[])
             save()
             results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,
                                                start["fault"], work, start["name_server"],
-                                               bundle.get("daily_after_minutes", 10))
+                                               bundle.get("daily_after_minutes", 10), start["ai"])
     save()
     if not results["complete"]:
         sys.exit(1)

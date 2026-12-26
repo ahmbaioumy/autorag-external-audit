@@ -27,7 +27,7 @@ words = {token for log in logs for token in re.findall(r"[A-Za-z0-9_\-]+", log)}
 groups = {
     "questions": [i["q"] for d in bundle["databases"] for i in d["items"] if "q" in i],
     "database names": [d["admin"]["name"] for d in bundle["databases"]],
-    "table names": [t for theme in THEMES.values() for t in (theme[0], theme[2], theme[4], theme[7])] + ["stall_visit"],
+    "table names": [t for theme in THEMES.values() for t in (theme[0], theme[2], theme[4], theme[7], theme[9], theme[10])] + ["stall_visit"],
     "addresses": ["http://127.0.0.1", "127.0.0.1:8765", ".db"],
     "source addresses, files and hashes": sorted(
         {v for d in bundle["databases"] if "source" in d
