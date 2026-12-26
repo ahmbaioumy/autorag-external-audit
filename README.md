@@ -19,15 +19,28 @@ Manual start with these inputs:
 - `mode`: `load` (default) proves the protections, decrypts, downloads the sources, checks every hash and stops.
   The app is not started and the result holds only counts. `main` asks the questions once per database.
   `supplement` asks, applies change set 1, clicks "Update now", asks, applies change set 2, waits for the app's own
-  daily schedule (time set during setup), and asks again.
+  daily schedule (time set during setup), and asks again. `links` builds a copy of each database that has the same
+  tables, columns, declared types and rows but no primary key, foreign key, unique or index declaration, checks that,
+  decides the table links as in `main`, and signs out; no questions.
+- `ai`: `off` (default) or `on`. The app's admin pages are read for an AI model and a switch for one, and what they
+  show is recorded. If they offer neither, the result says "not available" for both values; if there is a model screen
+  the driver does not know, the job stops as a test fault. Nothing is simulated.
+- `repeat`: places in a job's list to ask again (for example `3,7`), for `main` and `supplement`. The result says it
+  is a repeat and keeps the original item numbers; each run has its own artifact.
 - `commit`: the app commit, a full 40-character id, always from the same repository.
 - `confirm`: a measurement of `main` starts only with the word `MEASURE`, against starting one by accident.
 
 Official benchmark questions are not in this repository, not even encrypted: the encrypted input holds only their
 file and position and a SHA-256 of the text, and the job reads the text from the publisher's file.
 
-Table links: the runner accepts a link the app offers only if the data supports it (every filled child value exists
-in a filled, unique parent column), computed from its own copy of the data. See [runner/admin_rule.py](runner/admin_rule.py).
+Table links: the runner accepts a link the app offers only if the app recommends it or offers it without a warning,
+and the data supports it (every filled child value exists in a filled, unique parent column), computed from its own
+copy of the data. See [runner/admin_rule.py](runner/admin_rule.py). Every listed link is recorded with its state before
+and after; an entry the rule cannot be applied to (a hidden or composite column) is left as the app proposes.
+
+Figures: the encrypted setup may hold, per database, a list written beforehand from the data alone: how a column is
+used (sum, average, not at all) and which date column counts for a table. Where the app proposes the same, or a column
+is not listed, the app's proposal is taken; otherwise the listed choice is set. No names or words are typed.
 
 ## Public
 - Runner code, method, bars, the lock fingerprint.
