@@ -86,7 +86,37 @@ def make_wide(path, seed):
     conn.close()
 
 
+def make_priced(path, seed):
+    """Orders with a price and a count (a figure of two columns), several amounts, a text date as day/month/year and
+    a table in which no column names one row."""
+    rnd = random.Random(seed)
+    first = dt.date(2025, 1, 1)
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE stall (stall_id INTEGER PRIMARY KEY, stall_label TEXT);
+        CREATE TABLE stall_order (stall_order_id INTEGER PRIMARY KEY, order_date DATE,
+            stall_id INTEGER REFERENCES stall(stall_id), unit_price REAL, qty INTEGER, total_amount REAL,
+            tax_amount REAL, fee_amount REAL, extra_charge REAL, sent_on TEXT);
+        CREATE TABLE stall_note (stall_id INTEGER, note_word TEXT);
+    """)
+    conn.executemany("INSERT INTO stall VALUES (?,?)", [(i, "Stall " + "ABCD"[i - 1]) for i in range(1, 5)])
+    rows = []
+    for n in range(1, 901):
+        day = first + dt.timedelta(days=(n * 5) % 420)
+        price, count = rnd.randint(2, 90) / 2, rnd.randint(1, 12)
+        rows.append((n, day.isoformat(), rnd.randint(1, 4), price, count, round(price * count, 2),
+                     rnd.randint(1, 900) / 10, rnd.randint(0, 200) / 10, rnd.randint(1, 500) / 10,
+                     (day + dt.timedelta(days=rnd.randint(1, 20))).strftime("%d/%m/%Y")))
+    conn.executemany("INSERT INTO stall_order VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+    conn.executemany("INSERT INTO stall_note VALUES (?,?)",
+                     [(rnd.randint(1, 4), rnd.choice(("open", "late", "busy"))) for _ in range(60)])
+    conn.commit()
+    conn.close()
+
+
 def make(path, theme, seed):
+    if theme == "m":
+        return make_priced(path, seed)
     if theme == "w":
         return make_wide(path, seed)
     group, glabel, place, plabel, fact, amount, count, extra, eamount, log, helper, served = THEMES[theme]
