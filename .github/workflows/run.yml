@@ -8,9 +8,9 @@ on:
         options: [sample, main]
         default: sample
       mode:
-        description: load = check the download and every hash without the app; main, supplement, links = drive the app
+        description: load = check the download and every hash without the app; main, supplement, links = drive the app; paths = driver proof on invented pages
         type: choice
-        options: [load, main, supplement, links]
+        options: [load, main, supplement, links, paths]
         default: load
       commit:
         description: app commit, full 40-character id
@@ -33,7 +33,7 @@ on:
         description: places in the job's list to ask again, for example 3,7 (main and supplement)
         default: ''
       extra:
-        description: sample only, extra practice steps (links mode - rebuild, yes, ask; any mode with ai on - learn)
+        description: sample only, extra practice steps (links mode - rebuild, yes, ask)
         default: ''
       cases:
         description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash)
@@ -67,10 +67,12 @@ jobs:
           def stop(why):
               print(why, file=sys.stderr)
               sys.exit(1)
-          if part not in ("sample", "main") or mode not in ("load", "main", "supplement", "links"):
+          if part not in ("sample", "main") or mode not in ("load", "main", "supplement", "links", "paths"):
               stop("unknown set or mode")
           if not re.fullmatch("[0-9a-f]{40}", commit):
               stop("the commit must be a full 40-character id")
+          if mode == "paths" and part != "sample":
+              stop("paths uses invented pages only, with the sample set")
           if part == "main" and mode != "load" and os.environ["CONFIRM"] != "MEASURE":
               stop("a measurement needs the confirmation word; nothing was started")
           repeat = os.environ["REPEAT"]
@@ -78,10 +80,10 @@ jobs:
                          or not re.fullmatch("[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*", repeat)):
               stop("repeat takes places such as 3,7, for main or supplement")
           extra = os.environ["EXTRA"]
-          word = "(rebuild|yes|ask|learn)"
-          if extra and (part != "sample" or not re.fullmatch(word + "(," + word + "){0,3}", extra)
-                        or mode != "links" and extra != "learn"):
-              stop("extra takes rebuild, yes and ask in links mode, or learn, for the sample set")
+          word = "(rebuild|yes|ask)"
+          if extra and (part != "sample" or mode != "links"
+                        or not re.fullmatch(word + "(," + word + "){0,2}", extra)):
+              stop("extra takes rebuild, yes and ask in links mode, for the sample set")
           if part == "main" and cases:
               stop("self-test cases are for the sample set only")
           count = max(0, min(int(os.environ["JOBS"]), 20))
@@ -94,8 +96,48 @@ jobs:
           print("list=" + json.dumps(rows))
           print("commit=" + commit)
           PY
+  paths:
+    # the driver's answer paths against the app's own page code and handlers, with invented entries.
+    # No secret, no encrypted input, nothing uploaded.
+    needs: plan
+    if: inputs.mode == 'paths'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ahmbaioumy/auto-rag
+          ref: ${{ needs.plan.outputs.commit }}
+          path: app-src
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: prepare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($part) { if ($LASTEXITCODE) { throw "part $part failed" }; "part $part ok" }
+          python -I -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
+          Check 1
+          python -I -m playwright install chromium *> $null
+          Check 2
+          python -I -m venv C:\ar\venv
+          Check 3
+          python -I runner\check_reqs.py app-src\autorag\requirements-ci.txt app-src\autorag\requirements-nodeps.txt
+          Check 4
+          C:\ar\venv\Scripts\python.exe -I -m pip install -q --no-cache-dir --require-hashes --only-binary=:all: -r app-src\autorag\requirements-ci.txt
+          Check 5
+          C:\ar\venv\Scripts\python.exe -I -m pip install -q --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r app-src\autorag\requirements-nodeps.txt
+          Check 6
+      - name: paths
+        run: python tools/prove_paths.py app-src C:\ar\venv\Scripts\python.exe
   job:
     needs: plan
+    if: inputs.mode != 'paths'
     name: job-${{ matrix.n }}-${{ matrix.case }}
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.mode == 'load' && 40 || 345 }}

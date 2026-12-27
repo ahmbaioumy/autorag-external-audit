@@ -55,6 +55,8 @@ LABEL = {
                      "not a simple link", "repeats", "not released"),
     # said alone it is an open question, not a reason against the link: the data check decides
     "link_asks": "does not prove",
+    # how far the learning of words is, as the page says it
+    "learned_tables": r"(?:Meanings|learning words|is paused): (\d+) of (\d+) tables",
     "latest_only": "latest value", "personal_fold": "possibly personal",
     "number_kinds": ("whole numbers", "numbers with decimals"),
     "not_used": "Not used.",
@@ -468,7 +470,15 @@ class Screens:
         box = self.locate("learning")
         return " ".join(box.first.inner_text().split()) if box.count() else ""
 
-    def learn_now(self, limit=1800):
+    def learning_state(self):
+        """The page's words about learning, how many tables it says are learned, and whether it offers "Learn now"."""
+        said = self.learning()
+        found = re.search(LABEL["learned_tables"], said or self.text())
+        button = self.locate("learning").locator("form[action$='/learn'] button, button").count() > 0
+        return {"said": said or (found.group(0) if found else ""), "button": button,
+                "done": int(found.group(1)) if found else None, "total": int(found.group(2)) if found else None}
+
+    def learn_now(self, limit=3600):
         """Press "Learn now" and wait until the page stops saying that it learns or waits."""
         button = self.locate("learning").locator("form[action$='/learn'] button, button").first
         self.click(button)
@@ -480,7 +490,7 @@ class Screens:
             seen = seen if seen and seen[-1] == said else seen + [said]
             running = self.locate("learning").locator("form[action$='/pause']").count() > 0
             quiet = 0 if running else quiet + 1
-        return {"seconds": round(time.monotonic() - began, 1), "ended": quiet >= 2, "said": seen[-12:]}
+        return {"seconds": round(time.monotonic() - began, 1), "timed_out": quiet < 2, "said": seen[-12:]}
 
     def confirm_proposals(self):
         self.click("confirm_data")

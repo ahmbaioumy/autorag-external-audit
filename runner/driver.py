@@ -30,6 +30,8 @@ ROOT = "C:\\ar"
 URL = "http://127.0.0.1:%d" % screens.PORT
 LIMIT = 120
 CHOICES = 6  # how many offered choices are followed at most
+LEARN_LIMIT = 3600  # how long "Learn now" is waited for
+DRIVER_FAILURES = 3  # open questions the driver may fail on in one database before the run is a test fault
 
 
 class AppGone(Exception):
@@ -180,6 +182,7 @@ class Driver:
         self.results, self.save, self.progress, self.fault = results, save, progress, fault
         self.browser = None
         self.blocked_as = "test_fault"
+        self.learn_limit = LEARN_LIMIT
 
     def secret(self, value):
         """Kept only as a hash, so that the logs can be searched for it later."""
@@ -518,6 +521,40 @@ class Driver:
             ui.counts, ui.journal = counts, journal
         return {"columns": columns, "links": links}
 
+    def learn(self, ui, open_before):
+        """"Learn now" once, and wait for its end. Not finished or paused is recorded and the job goes on."""
+        counts = self.results["admin_counts"]
+        clicks, state = counts["clicks"], ui.learning_state()
+        out = {"pressed": False, "seconds": 0.0, "open_before": open_before, "said_before": state["said"]}
+        if state["button"]:
+            try:
+                out.update(ui.learn_now(self.learn_limit))
+            except Exception:
+                if not self.app.alive():
+                    raise
+                out["error"] = traceback.format_exc()
+                ui.open("/admin/understood")
+            out["pressed"] = counts["clicks"] > clicks
+        after = ui.learning_state()
+        complete = after["done"] is not None and after["done"] == after["total"]
+        out.update(tables_learned=after["done"] or 0, tables_total=after["total"], said_after=after["said"],
+                   ended=complete or (not ui.learning() and "error" not in out and not out.get("timed_out")),
+                   open_after=len(ui.read_doubts()), clicks=counts["clicks"] - clicks)
+        return out
+
+    def look_understood(self):
+        """For the record only: what the open-questions page says now. Nothing is answered."""
+        page = None
+        try:
+            page, ui = self.admin_screens()
+            ui.understood_page()
+            return {"open_questions": len(ui.read_doubts()), "learning": ui.learning_state()}
+        except Exception:
+            return {"open_questions": None, "not_seen": traceback.format_exc()}
+        finally:
+            if page:
+                page.context.close()
+
     def understood(self, ui):
         record = self.results["understood"] = {"opened_by": "the link on the administration page", "answers": [],
                                                "left_open": [], "overwritten": []}
@@ -526,11 +563,9 @@ class Driver:
         doubts = ui.read_doubts()
         record.update(open_at_start=len(doubts), folded_at_start=sum(d["folded"] for d in doubts),
                       learning=ui.learning(), page_before=ui.text())
-        if "learn" in self.extra and self.ai == "on" and record["learning"]:  # practice only
-            record["learn"] = ui.learn_now()
-            doubts = ui.read_doubts()
-            record["learn"].update(open_before=record["open_at_start"], open_after=len(doubts), page_after=ui.text())
-        tried, why_left = set(), {}
+        if self.ai == "on" and self.mode != "links":  # the rule: always once, before the open questions
+            record["learn"] = self.learn(ui, len(doubts))
+        tried, why_left, failed = set(), {}, 0
         for _ in range(400):
             todo = [d for d in ui.read_doubts() if (d["key"], tuple(i["subject"] for i in d["items"])) not in tried]
             if not todo:
@@ -538,17 +573,29 @@ class Driver:
             doubt = todo[0]
             tried.add((doubt["key"], tuple(i["subject"] for i in doubt["items"])))
             counts = dict(self.results["admin_counts"])
-            row = self.answer_one(ui, doubt, before)
+            try:
+                row = self.answer_one(ui, doubt, before)
+                refused = row["given"] is not None and ui.refused()
+                if refused:
+                    row["refused"] = ui.text()[:300]
+                    ui.open("/admin/understood")
+            except Exception:  # one question the driver cannot answer does not end the database
+                if not self.app.alive():
+                    raise
+                failed += 1
+                row = {"given": None, "why": "not answered, driver", "outcome": "not answered, driver",
+                       "error": traceback.format_exc(), "page_words": page_text(ui.page)[:2000]}
+                ui.open("/admin/understood")
             row.update(cause=doubt["key"].split("|")[0], key=doubt["key"], words=doubt["words"],
                        folded=doubt["folded"], clicks=self.results["admin_counts"]["clicks"] - counts["clicks"],
                        ticks=self.results["admin_counts"]["ticks"] - counts["ticks"])
             if row["given"] is None:
                 why_left[doubt["key"]] = row["why"]
-            elif ui.refused():
-                row["refused"] = ui.text()[:300]
-                ui.open("/admin/understood")
             record["answers"].append(row)
+            record["not_answered_driver"] = failed
             self.save()
+            if failed >= DRIVER_FAILURES:
+                raise NotConfirmed("the driver could not answer %d open questions" % failed)
         record["left_open"] = [{"key": d["key"], "words": d["words"],
                                 "why": why_left.get(d["key"], "answered, the question stayed")}
                                for d in ui.read_doubts()]
@@ -962,6 +1009,7 @@ class Driver:
         for number, step in enumerate(self.updates, 1):
             self.update(number, step)
             self.snapshot_choices("after_set%d" % number)
+            self.results["updates"][number - 1]["understood_after"] = self.look_understood()
             try:
                 self.session()
             except Exception:
@@ -989,6 +1037,8 @@ class Driver:
                 return False
             self.note_admin_pages()
             self.snapshot_choices("after_setup")
+            if self.items:
+                self.results["before_first_question"] = self.look_understood()
             self.ask_all(0)
             if self.updates:
                 self.update_round()

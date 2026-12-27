@@ -22,11 +22,12 @@ Manual start with these inputs:
   daily schedule (time set during setup), and asks again. `links` builds a copy of each database that has the same
   tables, columns, declared types and rows but no primary key, foreign key, unique or index declaration, checks that,
   reads the links, takes the figure step as in `main`, reads all links again and decides on that second list, and
-  signs out; no questions.
+  signs out; no questions. `paths` drives no app: a job without any secret runs the app's own open-questions page code and
+  handlers on invented entries, served on 127.0.0.1, and checks each answer path of the driver
+  ([tools/prove_paths.py](tools/prove_paths.py)).
 - `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
   nothing about the links; `yes` then presses Yes on links the data supports but the rule refuses for the page's
-  warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link. With `ai` on, in any mode,
-  `learn` presses "Learn now" once before the open questions are answered and records what it changes; not by default.
+  warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link.
 - `ai`: `off` (default) or `on`. The switch on the app's AI model page is set to this, saved and read back, with the
   model's name, size and state. If the page does not show the wanted state (for `on`: no model ready on the runner),
   the job stops as a test fault before asking. For `on` the job fetches, before the protections and before any
@@ -63,7 +64,12 @@ app offers and answers every question under "Please look at these first", folded
 if the list says so (`sum`, or `last` for "only the latest value"); for several columns in one question, only those are
 ticked. A price times a quantity: yes. Links: the rule above. Day and month: the page offers no answer; what the data
 shows is recorded. Other proposals: yes, unless they break the column list or concern a withheld table. Nothing is typed,
-and "Learn now" is not pressed. Recorded: `understood` (each question's cause, words, answer and clicks; questions left
+With `ai` on, in `main` and `supplement`, "Learn now" is pressed once before the
+questions are answered and waited for, at most 60 minutes (recorded: seconds, tables learned, ended or not, open
+questions before and after); not finished is recorded and the job goes on. With `ai` off and in `links` it is never
+pressed. What the page says about learning is read right before the first question, and after each update the open
+questions are only counted. A question the driver cannot answer is recorded as "not answered, driver" and the job goes
+on; three in one database are a test fault. Recorded: `understood` (each question's cause, words, answer and clicks; questions left
 open; earlier choices changed by an answer) and the admin step `understood` with its own clicks.
 
 Fields beside the earlier ones:
@@ -97,7 +103,8 @@ If a check fails, the job stops. Limits: system services of the runner are not b
 filtered so that only GitHub's and its storage hosts resolve; the user can read what any user may read in system and
 program folders; the runner has no IPv6 internet, so IPv6 is checked against a made-up local route.
 
-The app's code runs only in the app's account. The job's install steps only read and copy the app's files; the app's
+The app's code runs only in the app's account (the `paths` job, which has no secret and no encrypted input, is the
+exception). The job's install steps only read and copy the app's files; the app's
 pinned packages (wheels only, hashes checked, requirement files checked for anything else) are placed by the runner's
 own pip, and the one page script is fetched by the runner with a hash kept here. The check runs on the runner's Python,
 isolated, and also proves that the app's account cannot add files to it. Not covered: which packages and versions the
