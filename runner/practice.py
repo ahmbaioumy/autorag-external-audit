@@ -54,7 +54,41 @@ def without_keys(source, target):
     return left
 
 
+def make_wide(path, seed):
+    """One wide table with short, unclear column names, mixed types and two declared keys."""
+    rnd = random.Random(seed)
+    first = dt.date(2025, 1, 1)
+    kinds = [("cd", "TEXT"), ("fl", "INTEGER"), ("vl", "REAL"), ("nr", "INTEGER"), ("tx", "TEXT"), ("pc", "REAL"),
+             ("st", "TEXT"), ("mx", "INTEGER")]
+    value = {"cd": lambda i: "K%02d" % rnd.randint(1, 15), "fl": lambda i: rnd.randint(0, 1),
+             "vl": lambda i: round(rnd.uniform(1, 900), 2), "nr": lambda i: rnd.randint(1000, 9999),
+             "tx": lambda i: rnd.choice(("red", "green", "blue", "grey")),
+             "pc": lambda i: round(rnd.uniform(0, 100), 1), "st": lambda i: rnd.choice(("open", "done", "held")),
+             "mx": lambda i: rnd.randint(1, 100000)}
+    columns = [("%s%02d" % (kind, i), declared, kind) for i in range(1, 9) for kind, declared in kinds]
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE grp_list (grp_id INTEGER PRIMARY KEY, lbl TEXT);
+        CREATE TABLE br_list (br_id INTEGER PRIMARY KEY, nm TEXT);
+        CREATE TABLE ledger_row (lr_id INTEGER PRIMARY KEY, grp_id INTEGER REFERENCES grp_list(grp_id),
+            br_id INTEGER REFERENCES br_list(br_id), dt1 DATE, dt2 DATE, amt INTEGER, qty INTEGER, rtg INTEGER, %s);
+    """ % ", ".join("%s %s" % (name, declared) for name, declared, _ in columns))
+    conn.executemany("INSERT INTO grp_list VALUES (?,?)", list(enumerate(("Alpha", "Bravo", "Cedar", "Delta"), 1)))
+    conn.executemany("INSERT INTO br_list VALUES (?,?)", list(enumerate(("Harbor", "Meadow", "Summit"), 1)))
+    rows = []
+    for n in range(1, 1501):
+        day = first + dt.timedelta(days=(n * 7) % 420)
+        rows.append([n, rnd.randint(1, 4), rnd.randint(1, 3), day.isoformat(),
+                     (day + dt.timedelta(days=rnd.randint(1, 30))).isoformat(), rnd.randint(10, 900),
+                     rnd.randint(1, 40), rnd.randint(1, 5)] + [value[kind](n) for _, _, kind in columns])
+    conn.executemany("INSERT INTO ledger_row VALUES (%s)" % ",".join("?" * len(rows[0])), rows)
+    conn.commit()
+    conn.close()
+
+
 def make(path, theme, seed):
+    if theme == "w":
+        return make_wide(path, seed)
     group, glabel, place, plabel, fact, amount, count, extra, eamount, log, helper, served = THEMES[theme]
     rnd = random.Random(seed)
     more = random.Random(seed + 1)  # the later columns do not change the numbers of the earlier ones

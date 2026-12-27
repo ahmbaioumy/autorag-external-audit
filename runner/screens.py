@@ -33,31 +33,42 @@ SEL = {
     "logout": "form[action='/logout'] button",
     "recommended": "form[action='/admin/data/recommended'] button",
     "column_form": "form[action='/admin/data/column']",
+    "nav_model": "a[href='/admin/model']", "model_switch": "select[name=answers_questions]",
+    "model_save": "form[action='/admin/model/settings'] button", "model_file": "select[name=model_file]",
+    "model_test": "form[action='/admin/model/test'] button", "model_panel": "#model-panel",
+    "conversation": "#conversation-id", "wording_waiting": "div.ai-result-wording[hx-get]",
+    "closed_folds": "xpath=ancestor::details[not(@open)]",
 }
 LABEL = {
     "connected": "Connection works and the account cannot write.",
     "build_ready": "The knowledge layer is ready.",
     "build_end": ("The knowledge layer is ready.", "The build stopped.", "The build did not finish."),
     "update_running": "An update is running.",
-    "update_trigger": {"now": "By hand", "daily": "Daily schedule"},
+    "update_trigger": {"now": "By hand", "daily": "Schedule"},
     # the headings of the link lists, by how they start
-    "link_groups": {"doubtful": "Please decide", "clear": "Waiting, nothing speaks against them",
-                    "weak": "Only the values overlap", "rejected": "Rejected links", "in_use": "Links in use",
-                    "unusable": "Found, but the app cannot use them"},
+    "link_groups": {"doubtful": "Please decide", "clear": "Probably right", "in_use": "Links in use",
+                    "unlikely": "Unlikely"},
+    # reasons the page gives against a link
+    "link_against": ("only the numbers overlap", "happen to fit", "could not be measured", "hidden because",
+                     "does not prove", "not a simple link", "repeats", "not released"),
+    "number_kinds": ("whole numbers", "numbers with decimals"),
+    "personal_fold": "hidden as possibly personal", "not_used": "Not used.",
+    "none_of_these": "None of these", "reading_id": "PLAN-SAY", "answered": "Answered ",
+    "model_ready": "Ready", "model_states": ("Not chosen", "Starting", "Ready", "Failed"),
     "confirmed": "Confirmed", "answer_service": "Answer service", "hidden_column": "a hidden column of ",
 }
-MODEL_SCREEN = re.compile(r"/admin/(model|llm|ai)\b")  # an admin screen for choosing the AI model, if there is one
-MODEL_ADDRESSES = ("/admin/model", "/admin/llm", "/admin/ai")  # opened by address too: a screen need not be linked
 SETUP_CODE_FILE = r"on this computer: (.+?)\. Open it"  # how the first-run page names the file
-MODEL_MARK = None  # this version shows no mark per answer that says whether the AI model was used
+# a mark beside the first reading: words that are not the reading itself
+FIRST_MARK = r"\b(recommended|most likely|likely|suggested|usual)\b"
 
 # What the pages list, read in one go; reading changes nothing.
 READ_LINKS = """() => {
   if (!document.querySelector("h2#links")) return null;
   const heading = li => {
-    const fold = li.closest("details");
+    const fold = li.closest("details.group");
     if (fold) return fold.querySelector("summary").textContent;
-    let e = li.parentElement.previousElementSibling;
+    let e = li.closest("ul");
+    if (e.parentElement.tagName === "DETAILS") e = e.parentElement;
     while (e && e.tagName !== "H3") e = e.previousElementSibling;
     return e ? e.textContent : "";
   };
@@ -82,9 +93,18 @@ READ_COLUMNS = """() => [...document.querySelectorAll("article.card")]
             options: [...choice.options].map(o => o.value), reason: p[1] ? p[1].textContent : "",
             status: p[2] ? p[2].textContent : "", name: f.querySelector("input[name=name]").value,
             words: f.querySelector("input[name=words]").value,
+            fold: a.parentElement.tagName === "DETAILS" ? a.parentElement.querySelector("summary").textContent : "",
             date_options: date ? [...date.options].map(o => o.value).filter(v => v) : [],
             date: date ? date.value : ""};
   })"""
+
+
+READ_MARK = """(button) => {
+  const inner = [...button.querySelectorAll("*")].map(e => e.textContent.trim()).filter(t => t);
+  const form = button.closest("form");
+  const beside = form ? form.innerText.replace(button.innerText, "").trim() : "";
+  return inner.concat(beside ? [beside] : []).join(" ");
+}"""
 
 
 def end_of(text):
@@ -131,6 +151,22 @@ class Screens:
             self.journal.append("%s: %s" % (self.page.url[len(self.base):].split("?")[0], label[:80]))
         self.locate(target).first.click(timeout=15000)
         self.page.wait_for_load_state("load")
+
+    def tick(self, box, wanted):
+        """A tick or untick of a table box; counted apart from the clicks."""
+        self.reveal(box)
+        if box.is_checked() != wanted:
+            self.counts["ticks"] += 1
+            box.set_checked(wanted)
+
+    def reveal(self, target):
+        """Open the folds around something, outermost first, as a person would."""
+        node = self.locate(target).first
+        folds = node.locator(SEL["closed_folds"])
+        for _level in range(6):
+            if not folds.count():
+                return
+            self.click(folds.first.locator("xpath=./summary"))
 
     def type(self, target, value):
         self.counts["typed"] += 1
@@ -214,8 +250,7 @@ class Screens:
         if wanted != "all":
             for name, box in self._boxes():
                 if name.split(".")[-1] not in wanted:
-                    self.counts["clicks"] += 1
-                    box.uncheck()
+                    self.tick(box, False)
         chosen = [n for n, b in self._boxes() if b.is_checked()]
         self.click("table_save")
         if self.refused():
@@ -264,6 +299,10 @@ class Screens:
         for link in found["links"]:
             link["group"] = next((g for g, start in LABEL["link_groups"].items()
                                   if link["heading"].strip().startswith(start)), "unknown")
+            if link["group"] == "unlikely":  # one fold holds three cases
+                link["group"] = ("rejected" if link["state"] == "rejected" else
+                                 "weak" if "accept" in link["buttons"] else "unusable")
+            link["against"] = any(words in link["said"] for words in LABEL["link_against"])
             ends = link["ends"].split(": ", 1)[-1].split("\u2192")
             if len(ends) == 2:
                 (link["child"], link["child_column"]), (link["parent"], link["parent_column"]) = map(end_of, ends)
@@ -279,8 +318,7 @@ class Screens:
             button = item.locator("form:has(input[name=choice][value='%s']) button" % choice)
             if not button.count():
                 return False
-            if not button.first.is_visible():
-                self.click(self.page.locator("details").filter(has=item).locator("summary"))
+            self.reveal(button)
             self.click(button)
             if not self.refused():
                 return True
@@ -291,6 +329,9 @@ class Screens:
         cards = self.page.evaluate(READ_COLUMNS)
         for card in cards:
             card["confirmed"] = card["status"].strip().startswith(LABEL["confirmed"])
+            card["number"] = any(kind in card["reason"].split(".")[0] for kind in LABEL["number_kinds"])
+            card["personal"] = LABEL["personal_fold"] in card["fold"]
+            card["not_used"] = card["status"].strip().startswith(LABEL["not_used"])
         return cards
 
     def set_column(self, subject, choice, date=None):
@@ -299,6 +340,7 @@ class Screens:
             self.data_page()
             form = self.page.locator(SEL["column_form"]).filter(
                 has=self.page.locator("input[name=subject][value=%s]" % quoted(subject)))
+            self.reveal(form)
             for name, value in (("choice", choice), ("time_column", date)):
                 box = form.locator("select[name=%s]" % name)
                 if value is not None and box.input_value() != value:
@@ -324,19 +366,43 @@ class Screens:
         raise AppShowed("the recommended choices were refused twice: " + self.text()[:300])
 
     # ---- the AI model
-    def model_seen(self):
-        """What the admin's pages say about an AI model. Nothing is changed."""
-        links = self.admin_links()
-        screens_found = [a for a in links if MODEL_SCREEN.match(a)]
-        statuses = {}
-        for address in MODEL_ADDRESSES:
-            response = self.open(address)
-            statuses[address] = response.status if response else None
-        self.open("/status")
-        lines = [line.strip() for line in self.text().splitlines() if line.strip()]
-        said = next((" ".join(lines[i:i + 2]) for i, line in enumerate(lines)
-                     if line.startswith(LABEL["answer_service"])), "")
-        return {"admin_links": links, "model_screens": screens_found, "addresses": statuses, "status_line": said}
+    def model_page(self):
+        """What the AI model page shows now."""
+        response = self.open("/admin/model")
+        if response is None or response.status != 200 or not self.locate("model_switch").count():
+            return {"switch": None, "page": self.text()}
+        panel = self.locate("model_panel").inner_text()
+        lines = [line.strip() for line in panel.splitlines() if line.strip()]
+        state = next((s for s in LABEL["model_states"] if lines and lines[0].endswith(s)), "")
+        choose = self.locate("model_file")
+        return {"switch": self.locate("model_switch").input_value(), "state": state,
+                "selected": lines[1] if len(lines) > 1 else "",
+                "files": self.locate("model_panel").locator("ul li").all_inner_texts(),
+                "offered_files": choose.locator("option").all_text_contents() if choose.count() else [],
+                "reason": " ".join(self.locate("model_panel").locator(".error-card").all_inner_texts()),
+                "page": self.text()}
+
+    def set_model(self, wanted):
+        """Set the switch for AI answering, save, and read the page again."""
+        self.nav("nav_model")
+        switch = self.locate("model_switch")
+        if not switch.count():
+            return self.model_page()
+        if switch.input_value() != wanted:
+            self.counts["clicks"] += 1
+            switch.select_option(wanted)
+        self.click("model_save")
+        return self.model_page()
+
+    def test_model(self, limit=300):
+        """"Test and use this AI" on the file the page offers; wait for the end of the test."""
+        self.click("model_test")
+        end = time.monotonic() + limit
+        seen = self.model_page()
+        while seen.get("state") == "Starting" and time.monotonic() < end:
+            self.page.wait_for_timeout(3000)
+            seen = self.model_page()
+        return seen
 
     def confirm_proposals(self):
         self.click("confirm_data")
@@ -371,13 +437,13 @@ class Screens:
             if "/" not in path:  # the box of the whole source is left as it is
                 continue
             grant = path.split("/")[-1] not in withheld
-            if grant != box.is_checked():
-                self.counts["clicks"] += 1
-                box.set_checked(grant)
+            self.tick(box, grant)
             decisions.append({"table": path, "granted": grant})
         if not any(d["granted"] for d in decisions):
             raise StepFailed("no table rights offered")
-        self.click(form.locator("button[type=submit]"))
+        save = form.locator("button[type=submit]")
+        self.reveal(save)
+        self.click(save)
         return decisions
 
     def log_out(self):
@@ -394,7 +460,7 @@ class Screens:
         self.open("/chat")
         box = self.locate("question")
         box.wait_for(state="visible", timeout=10000)
-        if not box.is_enabled() or self.locate("article").count():
+        if not box.is_enabled() or self.locate("article").count() or self.locate("conversation").input_value():
             raise StepFailed("chat page not ready")
 
     def submit(self, question):
@@ -420,7 +486,15 @@ class Screens:
     def send_failed(self):
         return self.locate("send_failed").is_visible()
 
+    def wait_wording(self):
+        """A text of the AI that follows an answer: wait until it has come or gone."""
+        waiting = self.locate("article").last.locator(SEL["wording_waiting"])
+        end = time.monotonic() + 120
+        while waiting.count() and time.monotonic() < end:
+            self.page.wait_for_timeout(500)
+
     def read_answer(self):
+        self.wait_wording()
         article = self.locate("article").last
         card = article.locator(".turn-answer")
         facts = {}
@@ -431,17 +505,30 @@ class Screens:
         def texts(selector):
             return [t.strip() for t in article.locator(selector).all_text_contents()]
 
-        return {"kind": (card.get_attribute("class") or "").split()[-1],
+        buttons = article.locator(SEL["choice"])
+        choices = buttons.all_inner_texts()
+        message_ids = texts(".message-id code")
+        reading = bool(choices) and (LABEL["none_of_these"] in choices
+                                     or any(i.startswith(LABEL["reading_id"]) for i in message_ids))
+        mark = None
+        if reading:
+            mark = buttons.first.evaluate(READ_MARK)
+            found = re.search(FIRST_MARK, choices[0], re.I)
+            mark = mark or (found.group(0) if found else None)
+        answered = [t for t in texts("details p") if t.startswith(LABEL["answered"])]
+
+        return {"reading": reading, "first_mark": mark, "kind": (card.get_attribute("class") or "").split()[-1],
                 "shown": values.first.inner_text() if values.count() else card.inner_text(),
                 "card_text": card.text_content(), "visible_text": card.inner_text(), "source_facts": facts,
                 "details": article.locator(SEL["details"]).all_text_contents(),
-                "choices": article.locator(SEL["choice"]).all_inner_texts(),
+                "choices": choices,
                 "title": texts(".card-title"), "figure_name": texts(".number-label"),
                 "figure": texts(".number-value"),
                 "table": [row.locator("th, td").all_text_contents()
                           for row in article.locator(".answer-table tr").all()],
                 "notes": texts(".answer-notes li"), "notices": texts("p.notice"),
-                "message_id": texts(".message-id code"), "model_mark": MODEL_MARK}
+                "worded": texts(".ai-result-wording"), "ai_steps": texts(".ai-steps"),
+                "message_id": message_ids, "model_mark": answered[-1] if answered else None}
 
     # ---- what the admin has confirmed, read without changing anything
     def confirmed(self, role):

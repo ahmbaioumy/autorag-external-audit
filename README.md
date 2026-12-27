@@ -25,9 +25,9 @@ Manual start with these inputs:
   signs out; no questions.
 - `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
   nothing about the links; `ask` creates a user with rights and asks a few invented questions that need a link.
-- `ai`: `off` (default) or `on`. The app's admin pages are read for an AI model and a switch for one, and what they
-  show is recorded. If they offer neither, the result says "not available" for both values; if there is a model screen
-  the driver does not know, the job stops as a test fault. Nothing is simulated.
+- `ai`: `off` (default) or `on`. The switch on the app's AI model page is set to this, saved and read back, with the
+  model's name, size and state. If the page does not show the wanted state (for `on`: no model ready on the runner),
+  the job stops as a test fault before asking. Nothing is downloaded or simulated.
 - `repeat`: places in a job's list to ask again (for example `3,7`), for `main` and `supplement`. The result says it
   is a repeat and keeps the original item numbers; each run has its own artifact.
 - `commit`: the app commit, a full 40-character id, always from the same repository.
@@ -38,14 +38,26 @@ file and position and a SHA-256 of the text, and the job reads the text from the
 
 Table links: the runner accepts a link the app offers only if the app recommends it or offers it without a warning,
 and the data supports it (every filled child value exists in a filled, unique parent column), computed from its own
-copy of the data. See [runner/admin_rule.py](runner/admin_rule.py).
+copy of the data. See [runner/admin_rule.py](runner/admin_rule.py). A warning is a reason shown against the link, or
+a fold for links that only overlap or cannot be used.
 The links are read before the figure step and again after it; the decision is made on the second reading (only what
 the one click would confirm against the rule is refused before it). Every listed link is recorded with its state before
-and after; an entry the rule cannot be applied to (a hidden or composite column) is left as the app proposes.
+and after, its reference on the page and `with_warning`; an entry the rule cannot be applied to (a hidden or composite
+column) is left as the app proposes.
 
 Figures: the encrypted setup may hold, per database, a list written beforehand from the data alone: how a column is
-used (sum, average, not at all) and which date column counts for a table. Where the app proposes the same, or a column
-is not listed, the app's proposal is taken; otherwise the listed choice is set. No names or words are typed.
+used and which date column counts for a table. `sum` and `avg` are set where the app proposes something else. `none`
+means never added up or averaged: the column is set to "use" (filter, group, count) where the page offers it. A column
+that is not a number, has no entry and waits hidden for a choice is set to "use" too (not one folded as possibly
+personal). A number without an entry keeps the app's proposal and is marked. No column of a withheld table is opened.
+The page's one button is used for what is recommended. No names or words are typed.
+
+Fields beside the earlier ones:
+- per question (and per update stage) `reading_page`, when the app answers with its reading or readings: `choices`,
+  `first_mark`, `none_of_these`, `seconds_to_choices`, and `followed` (every choice, each in a fresh conversation:
+  `index`, `seconds` from click to answer, `outcome`, `evidence`, `answer`; a further question back is not clicked);
+- per admin step `ticks` (table boxes), `clicks` (all other clicks) and `typed`; `column_clicks` apart;
+- per answer `model_mark` and `model_used`, from the answer's own "answered with / without AI" line.
 
 ## Public
 - Runner code, method, bars, the lock fingerprint.

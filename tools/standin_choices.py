@@ -46,7 +46,7 @@ class Page(http.server.BaseHTTPRequestHandler):
 
     def send(self, body):
         data = ('<html><body><div id="answer">%s</div><p id="working" hidden>w</p><p id="send-failed" hidden>f</p>'
-                '<form class="ask-form" method="post" action="/ask"><textarea id="question" name="question">'
+                '<form class="ask-form" method="post" action="/ask"><input id="conversation-id" type="hidden"><textarea id="question" name="question">'
                 '</textarea><button type="submit">Ask</button></form></body></html>' % body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

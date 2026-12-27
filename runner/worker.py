@@ -111,8 +111,8 @@ def main(input_path, pubkey_path, out_dir, work):
                 sys.exit(1)
             if extra:
                 results["extra"] = list(extra)
-            results.update(admin_steps=[], admin_counts={"clicks": 0, "typed": 0},
-                           user_counts={"clicks": 0, "typed": 0}, proposals=[], decisions=[], build_seconds=None,
+            results.update(admin_steps=[], admin_counts={"clicks": 0, "typed": 0, "ticks": 0},
+                           user_counts={"clicks": 0, "typed": 0, "ticks": 0}, proposals=[], decisions=[], build_seconds=None,
                            items=[], secret_hashes=[])
             save()
             results["complete"] = driver.drive(entry, start["user"], start["password"], results, save, progress,

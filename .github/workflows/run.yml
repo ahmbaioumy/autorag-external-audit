@@ -87,8 +87,8 @@ jobs:
           known = {"off-user": "--disable user", "off-private": "--disable private",
                    "off-network": "--disable network", "fault": "--fault", "bad-hash": ""}
           for case in cases:
-              # bad-hash is the third database of the sample: its source names a hash that does not match
-              rows.append({"n": 3 if case == "bad-hash" else 1, "case": case, "args": known[case]})
+              # bad-hash is the fourth database of the sample: its source names a hash that does not match
+              rows.append({"n": 4 if case == "bad-hash" else 1, "case": case, "args": known[case]})
           print("list=" + json.dumps(rows))
           print("commit=" + commit)
           PY
