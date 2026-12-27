@@ -127,7 +127,10 @@ view._View.cards = lambda self: ""  # the table cards are no part of the open qu
 
 
 def reset(case, broken):
-    state.update(data=build(), saved=[], posts=[], broken=broken,
+    data = build()
+    if case == "folded":
+        data["limit"] = 0  # every question under "more"
+    state.update(data=data, saved=[], posts=[], broken=broken,
                  learn={"done": 0, "asked": False, "stuck": case == "stuck"} if case in ("learn", "stuck") else None)
 
 

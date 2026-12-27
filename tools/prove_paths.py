@@ -113,7 +113,7 @@ def prove(browser, database):
 
     check("no error, nothing refused, every post saved",
           error is None and len(seen["posts"]) == 8 and all(p["outcome"] == "saved" for p in seen["posts"]))
-    check("folded questions are answered too", any(a["folded"] and a["given"] for a in record["answers"]))
+    check("questions beyond the third are folded at the start", record.get("folded_at_start") == 5)
     part = shop[0] if shop else {}
     check("one Yes for several columns, only some ticked: fields",
           part.get("choice") == "yes" and set(part) in (group | {"t_0"}, group | {"t_1"}))
@@ -146,6 +146,12 @@ def prove(browser, database):
     check("table question: Yes", fields("tables|memo") == single and of("memo") == [("row", "memo", "note")])
     check("AI off: Learn now not pressed", "learn" not in record)
     print("clicks %(clicks)d, ticks %(ticks)d" % counts)
+
+    record, seen, counts, error = run(browser, database, case="folded")
+    answered = [a for a in record["answers"] if a["given"] is not None]
+    check("questions under the fold are opened and answered",
+          error is None and len(answered) == 8 and all(a["folded"] for a in answered)
+          and all(p["outcome"] == "saved" for p in seen["posts"]) and len(seen["posts"]) == 8)
 
     record, seen, counts, error = run(browser, database, broken=("kind|stock_row.colour",))
     lost = [a for a in record["answers"] if a.get("outcome") == "not answered, driver"]
