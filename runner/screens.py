@@ -38,6 +38,8 @@ SEL = {
     "model_test": "form[action='/admin/model/test'] button", "model_panel": "#model-panel",
     "conversation": "#conversation-id", "wording_waiting": "div.ai-result-wording[hx-get]",
     "closed_folds": "xpath=ancestor::details[not(@open)]",
+    "nav_understood": "a[href='/admin/understood']", "doubt": "article.u-doubt[data-doubt=%s]",
+    "learning": ".u-learn",
 }
 LABEL = {
     "connected": "Connection works and the account cannot write.",
@@ -50,7 +52,10 @@ LABEL = {
                     "unlikely": "Unlikely"},
     # reasons the page gives against a link
     "link_against": ("only the numbers overlap", "happen to fit", "could not be measured", "hidden because",
-                     "does not prove", "not a simple link", "repeats", "not released"),
+                     "not a simple link", "repeats", "not released"),
+    # said alone it is an open question, not a reason against the link: the data check decides
+    "link_asks": "does not prove",
+    "latest_only": "latest value", "personal_fold": "possibly personal",
     "number_kinds": ("whole numbers", "numbers with decimals"),
     "not_used": "Not used.",
     "none_of_these": "None of these", "reading_id": "PLAN-SAY", "answered": "Answered ",
@@ -98,6 +103,17 @@ READ_COLUMNS = """() => [...document.querySelectorAll("article.card")]
             date: date ? date.value : ""};
   })"""
 
+
+# The open questions of the page "This is what I understood", folded ones too.
+READ_DOUBTS = """() => [...document.querySelectorAll("article.u-doubt")].map(a => {
+  const flat = e => e ? e.textContent.replace(/\\s+/g, " ").trim() : "";
+  const items = [...a.querySelectorAll('input[type=hidden][name^="s_"]')].map((s, place) => {
+    const reason = a.querySelectorAll("li")[place];
+    return {place: s.name.slice(2), subject: s.value, reason: flat(reason)};
+  });
+  return {key: a.dataset.doubt, items: items, folded: !!a.closest("details"),
+          question: flat(a.querySelector("p strong")), words: flat(a), why: flat(a.querySelector(":scope > p.muted"))};
+})"""
 
 READ_MARK = """(button) => {
   const inner = [...button.querySelectorAll("*")].map(e => e.textContent.trim()).filter(t => t);
@@ -303,6 +319,7 @@ class Screens:
                 link["group"] = ("rejected" if link["state"] == "rejected" else
                                  "weak" if "accept" in link["buttons"] else "unusable")
             link["against"] = any(words in link["said"] for words in LABEL["link_against"])
+            link["asks"] = LABEL["link_asks"] in link["said"]
             ends = link["ends"].split(": ", 1)[-1].split("\u2192")
             if len(ends) == 2:
                 (link["child"], link["child_column"]), (link["parent"], link["parent_column"]) = map(end_of, ends)
@@ -395,13 +412,74 @@ class Screens:
 
     def test_model(self, limit=300):
         """"Test and use this AI" on the file the page offers; wait for the end of the test."""
-        self.click("model_test")
+        # the page answers only when the test has ended, which can take minutes for a large model
+        self.counts["clicks"] += 1
+        button = self.locate("model_test").first
+        if self.journal is not None:
+            self.journal.append("/admin/model: " + button.inner_text().strip()[:80])
+        with self.page.expect_navigation(timeout=limit * 1000):
+            button.click(timeout=limit * 1000)
         end = time.monotonic() + limit
         seen = self.model_page()
         while seen.get("state") == "Starting" and time.monotonic() < end:
             self.page.wait_for_timeout(3000)
             seen = self.model_page()
         return seen
+
+    # ---- "This is what I understood"
+    def understood_page(self):
+        """Go there by the link the app offers; after a refusal the page is read again."""
+        self.nav("nav_understood")
+        if self.refused():
+            self.open("/admin/understood")
+
+    def read_doubts(self):
+        self.page.wait_for_load_state("load")
+        return self.page.evaluate(READ_DOUBTS)
+
+    def doubt_card(self, key):
+        return self.page.locator(SEL["doubt"] % quoted(key))
+
+    def answer_doubt(self, key, choice):
+        """Yes (yes) or No (no) on one question. False: the page offers no such button."""
+        button = self.doubt_card(key).locator("form:has(input[name=choice][value='%s']) button" % choice)
+        if not button.count():
+            return False
+        self.reveal(button)
+        self.click(button)
+        return True
+
+    def answer_group(self, key, places, wanted):
+        """One question for several columns. Yes to all wanted: tick only those, or "None of these" when none is."""
+        card = self.doubt_card(key)
+        if not wanted:
+            button = card.locator("button[name=choice][value=none]")
+        else:
+            for place in places:
+                if place not in wanted:
+                    self.tick(card.locator("input[type=checkbox][name='t_%s']" % place), False)
+            button = card.locator("button[name=choice][value=yes]")
+        self.reveal(button)
+        self.click(button)
+
+    def learning(self):
+        """What the page says about learning everyday words; "" when it says nothing."""
+        box = self.locate("learning")
+        return " ".join(box.first.inner_text().split()) if box.count() else ""
+
+    def learn_now(self, limit=1800):
+        """Press "Learn now" and wait until the page stops saying that it learns or waits."""
+        button = self.locate("learning").locator("form[action$='/learn'] button, button").first
+        self.click(button)
+        began, seen, quiet = time.monotonic(), [], 0
+        while time.monotonic() - began < limit and quiet < 2:
+            self.page.wait_for_timeout(10000)
+            self.open("/admin/understood")
+            said = self.learning()
+            seen = seen if seen and seen[-1] == said else seen + [said]
+            running = self.locate("learning").locator("form[action$='/pause']").count() > 0
+            quiet = 0 if running else quiet + 1
+        return {"seconds": round(time.monotonic() - began, 1), "ended": quiet >= 2, "said": seen[-12:]}
 
     def confirm_proposals(self):
         self.click("confirm_data")

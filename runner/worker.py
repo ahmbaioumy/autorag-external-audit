@@ -105,9 +105,9 @@ def main(input_path, pubkey_path, out_dir, work):
             if places:
                 entry = only(entry, places)
                 results["repeat"] = {"places": places, "item_numbers": [i["n"] for i in entry["items"]]}
-            # extra steps of the links mode are for practice only, never part of a measurement
+            # extra steps are for practice only, never part of a measurement; all but "learn" are of the links mode
             extra = tuple(e for e in start.get("extra", "").split(",") if e)
-            if extra and (bundle.get("kind") != "sample" or mode != "links"):
+            if extra and (bundle.get("kind") != "sample" or mode != "links" and set(extra) != {"learn"}):
                 sys.exit(1)
             if extra:
                 results["extra"] = list(extra)

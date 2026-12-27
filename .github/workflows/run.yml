@@ -33,7 +33,7 @@ on:
         description: places in the job's list to ask again, for example 3,7 (main and supplement)
         default: ''
       extra:
-        description: sample and links only, extra practice steps (rebuild, ask)
+        description: sample only, extra practice steps (links mode - rebuild, yes, ask; any mode with ai on - learn)
         default: ''
       cases:
         description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash)
@@ -78,8 +78,10 @@ jobs:
                          or not re.fullmatch("[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*", repeat)):
               stop("repeat takes places such as 3,7, for main or supplement")
           extra = os.environ["EXTRA"]
-          if extra and (part != "sample" or mode != "links" or not re.fullmatch("(rebuild|yes|ask)(,(rebuild|yes|ask)){0,2}", extra)):
-              stop("extra takes rebuild, yes and ask, for the sample set in links mode")
+          word = "(rebuild|yes|ask|learn)"
+          if extra and (part != "sample" or not re.fullmatch(word + "(," + word + "){0,3}", extra)
+                        or mode != "links" and extra != "learn"):
+              stop("extra takes rebuild, yes and ask in links mode, or learn, for the sample set")
           if part == "main" and cases:
               stop("self-test cases are for the sample set only")
           count = max(0, min(int(os.environ["JOBS"]), 20))
@@ -149,6 +151,10 @@ jobs:
           if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne 'd6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717') { throw 'part 7 failed' }
           Move-Item -LiteralPath $asset C:\ar\app\autorag\ui\static\htmx.min.js -Force
           "part 7 ok"
+      - name: step-1b
+        # ai=on only: the model and server program, checked by SHA-256, before any protection or decryption
+        if: inputs.ai == 'on' && inputs.mode != 'load'
+        run: python -I runner\ai_assets.py fetch
       - name: step-2
         env:
           JOB_KEY: ${{ inputs.set == 'main' && secrets.JOB_KEY || secrets.AUX_KEY }}

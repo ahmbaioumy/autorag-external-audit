@@ -8,6 +8,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -19,6 +20,7 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 import admin_rule
+import ai_assets
 import fetch
 import practice
 import screens
@@ -124,6 +126,41 @@ def column_choice(card, listed, withheld):
 
 def link_name(link):
     return tuple(link[k] for k in ("child", "child_column", "parent", "parent_column"))
+
+
+def listed_column(listed, withheld, subject):
+    """(the list's entry, the column or table belongs to a withheld table)."""
+    table = subject.rsplit(".", 1)[0].split(".")[-1]
+    return listed_value(listed, subject), table in withheld
+
+
+def doubt_answer(cause, subject, value, held, proposal, latest=False):
+    """The administrator's answer to one open question that is not about a link: (yes, why)."""
+    if cause == "sums":
+        if "*" in subject:  # a figure of two columns: price times quantity
+            return not held, "price times quantity" + (" on the withheld table" if held else "")
+        wanted = "last" if latest else "sum"
+        return value == wanted, "the column list %s %s" % ("says" if value == wanted else "does not say", wanted)
+    if held:
+        return False, "it concerns the withheld table"
+    if cause == "kind" and (value == "hidden" or value in ("none", "use") and proposal in ("sum", "avg", "last")):
+        return False, "a Yes would break the column list"
+    return True, "it breaks neither the column list nor the withheld table"
+
+
+def day_order(database, table, column):
+    """Which comes first in a text date, as far as the runner's own copy of the data shows it."""
+    conn = sqlite3.connect(database, timeout=60)
+    try:
+        values = [str(v) for v, in conn.execute('SELECT "%s" FROM "%s"' % (column.replace('"', '""'),
+                                                                            table.replace('"', '""')))]
+    except sqlite3.Error:
+        return "not readable"
+    finally:
+        conn.close()
+    parts = [m.groups() for m in (re.match(r"\s*(\d{1,2})\D(\d{1,2})\D", v) for v in values) if m]
+    first, second = any(int(a) > 12 for a, _ in parts), any(int(b) > 12 for _, b in parts)
+    return "day first" if first and not second else "month first" if second and not first else "the data cannot show it"
 
 
 def model_used(answer):
@@ -239,6 +276,8 @@ class Driver:
         step("settle_links", lambda: self.settle_links(ui))
         if self.mode != "links" or "ask" in self.extra:
             step("confirm", confirm)
+        step("understood", lambda: self.understood(ui))
+        if self.mode != "links" or "ask" in self.extra:
             step("create_role", lambda: ui.create_role(self.role))
             step("create_user", lambda: ui.create_user(self.user_name, self.role, first_password))
             step("rights", rights)
@@ -256,7 +295,9 @@ class Driver:
         seen = ui.set_model(self.ai)
         if self.ai == "on" and seen.get("switch") == "on" and seen["state"] != screens.LABEL["model_ready"] \
                 and seen["offered_files"]:
+            began = time.monotonic()
             seen = ui.test_model()
+            row["seconds_until_ready"] = round(time.monotonic() - began, 1)
         row.update(seen)
         if seen.get("files") and seen.get("offered_files"):
             row["model_name"], row["model_size"] = seen["offered_files"][0], seen["files"][0]
@@ -295,6 +336,7 @@ class Driver:
         warned = group in ("weak", "unusable", "unknown") or link["against"]
         row.update(recommended=group in ("clear", "in_use"), warning=warned, with_warning=warned,
                    reason="", accepted=False)
+        row.pop("asked_only", None)
         readable = all(link_name(link))
         if readable:
             supports, why = admin_rule.judge(self.setup["database"], {**row, "warning": False})
@@ -306,6 +348,9 @@ class Driver:
             return
         row["data_supports"] = supports
         row["accepted"], row["reason"] = admin_rule.judge(self.setup["database"], row)
+        # offered as an open question only ("the data does not prove it"): the data check alone has decided
+        if row["accepted"] and link["asks"] and group == "doubtful" and not warned:
+            row["asked_only"] = True
 
     def reject_link(self, ui, link, row):
         if ui.decide_link(link["reference"], "reject"):
@@ -385,7 +430,8 @@ class Driver:
             row = rows[subject] = {"what": "figure", "column": subject, "proposal": card["selected"], "listed": value,
                                    "options": card["options"], "date_options": card["date_options"],
                                    "reason": card["reason"], "status_before": card["status"], "fold": card["fold"],
-                                   "number": card["number"], "clicks": 0, "overwritten": False}
+                                   "number": card["number"], "clicks": 0, "overwritten": False,
+                                   "folded_personal": screens.LABEL["personal_fold"] in card["fold"]}
             if value is None and card["number"]:
                 row["numeric_without_entry"] = True
             if choice not in card["options"]:
@@ -425,6 +471,7 @@ class Driver:
             card = final.get(subject, {})
             row.update(final=card.get("selected") if card.get("confirmed") else "not confirmed",
                        date=card.get("date", ""))
+            row["opened"] = row["folded_personal"] and row["final"] not in ("hidden", "not confirmed")
         self.results["decisions"].extend(rows.values())
         self.results["decisions"].append({"what": "one click", "page_says_saved": saved})
         self.results["column_clicks"] = {"one_by_one": sum(r["clicks"] for r in rows.values()),
@@ -456,6 +503,127 @@ class Driver:
         _found, rows = self.read_stage(ui, "after_yes")
         for link, _row in rows:
             self.links[link["reference"]]["state_after"] = link["state"]
+
+    # ---- "This is what I understood": the open questions
+    def decided(self, ui):
+        """The choices as the Confirm data page shows them. Read without counting: it is not the administrator's work."""
+        counts, journal = ui.counts, ui.journal
+        ui.counts, ui.journal = self.results["observer_counts"], None
+        try:
+            ui.open("/admin/data")
+            columns = {c["subject"]: {"confirmed": c["confirmed"], "choice": c["selected"], "date": c["date"],
+                                      "name": c["name"]} for c in ui.read_columns()}
+            links = {k["reference"]: k["state"] for k in (ui.read_links() or {}).get("links", [])}
+        finally:
+            ui.counts, ui.journal = counts, journal
+        return {"columns": columns, "links": links}
+
+    def understood(self, ui):
+        record = self.results["understood"] = {"opened_by": "the link on the administration page", "answers": [],
+                                               "left_open": [], "overwritten": []}
+        before = self.decided(ui)
+        ui.understood_page()
+        doubts = ui.read_doubts()
+        record.update(open_at_start=len(doubts), folded_at_start=sum(d["folded"] for d in doubts),
+                      learning=ui.learning(), page_before=ui.text())
+        if "learn" in self.extra and self.ai == "on" and record["learning"]:  # practice only
+            record["learn"] = ui.learn_now()
+            doubts = ui.read_doubts()
+            record["learn"].update(open_before=record["open_at_start"], open_after=len(doubts), page_after=ui.text())
+        tried, why_left = set(), {}
+        for _ in range(400):
+            todo = [d for d in ui.read_doubts() if (d["key"], tuple(i["subject"] for i in d["items"])) not in tried]
+            if not todo:
+                break
+            doubt = todo[0]
+            tried.add((doubt["key"], tuple(i["subject"] for i in doubt["items"])))
+            counts = dict(self.results["admin_counts"])
+            row = self.answer_one(ui, doubt, before)
+            row.update(cause=doubt["key"].split("|")[0], key=doubt["key"], words=doubt["words"],
+                       folded=doubt["folded"], clicks=self.results["admin_counts"]["clicks"] - counts["clicks"],
+                       ticks=self.results["admin_counts"]["ticks"] - counts["ticks"])
+            if row["given"] is None:
+                why_left[doubt["key"]] = row["why"]
+            elif ui.refused():
+                row["refused"] = ui.text()[:300]
+                ui.open("/admin/understood")
+            record["answers"].append(row)
+            self.save()
+        record["left_open"] = [{"key": d["key"], "words": d["words"],
+                                "why": why_left.get(d["key"], "answered, the question stayed")}
+                               for d in ui.read_doubts()]
+        record["page_after"] = ui.text()
+        after = self.decided(ui)
+        for subject, was in before["columns"].items():
+            if was["confirmed"] and after["columns"].get(subject) != was:
+                record["overwritten"].append({"column": subject, "before": was, "after": after["columns"].get(subject)})
+        for reference, state in before["links"].items():
+            if state in ("confirmed", "rejected") and after["links"].get(reference) != state:
+                record["overwritten"].append({"link": reference, "before": state,
+                                              "after": after["links"].get(reference, "gone")})
+        ui.open("/admin/understood")
+        return "%d open, %d answered, %d left, %d earlier choices changed" % (
+            record["open_at_start"], sum(a["given"] is not None for a in record["answers"]),
+            len(record["left_open"]), len(record["overwritten"]))
+
+    def answer_one(self, ui, doubt, before):
+        cause, subject = doubt["key"].split("|", 1)
+        listed, withheld = self.setup.get("figures", {}), self.setup.get("withheld", [])
+        if doubt["items"]:  # one Yes for several columns together
+            wanted, whys = [], []
+            for item in doubt["items"]:
+                value, held = listed_column(listed, withheld, item["subject"])
+                yes, why = doubt_answer("sums", item["subject"], value, held, None,
+                                        screens.LABEL["latest_only"] in item["reason"])
+                wanted += [item["place"]] if yes else []
+                whys.append("%s: %s" % (item["subject"], why))
+            ui.answer_group(doubt["key"], [i["place"] for i in doubt["items"]], wanted)
+            given = "None of these" if not wanted else "Yes" if len(wanted) == len(doubt["items"]) \
+                else "Yes to %d of %d ticked" % (len(wanted), len(doubt["items"]))
+            return {"given": given, "why": "; ".join(whys)}
+        row = {"given": None}
+        if cause == "links":
+            yes, why = self.link_answer(subject, doubt, row)
+        elif cause == "dates":
+            table, column = subject.rsplit(".", 1)
+            return {"given": None, "why": "the page offers no answer for day and month; the runner's data: "
+                    + day_order(self.setup["database"], table.split(".")[-1], column)}
+        else:
+            if cause == "tables":
+                value, held = None, subject.split(".")[-1] in withheld
+            else:
+                value, held = listed_column(listed, withheld, subject)
+            proposal = before["columns"].get(subject, {}).get("choice")
+            yes, why = doubt_answer(cause, subject, value, held, proposal,
+                                    screens.LABEL["latest_only"] in doubt["question"])
+        row["why"] = why
+        if yes is None:
+            return row
+        if ui.answer_doubt(doubt["key"], "yes" if yes else "no"):
+            row["given"] = "Yes" if yes else "No"
+        else:
+            row["why"] = why + "; the page offers no %s button" % ("Yes" if yes else "No")
+        return row
+
+    def link_answer(self, subject, doubt, row):
+        """Rule for links, as on the Confirm data page. subject: "link:table.column>table.column"."""
+        reference = hashlib.sha256(subject.encode()).hexdigest()
+        known = self.links.get(reference)
+        if known is None:
+            ends = [end.rsplit(".", 1) for end in subject[len("link:"):].split(">")]
+            if len(ends) != 2 or any(len(end) != 2 or "*" in end[1] for end in ends):
+                return None, "the rule cannot be applied to this entry"
+            warned = any(words in doubt["why"] for words in screens.LABEL["link_against"])
+            link = {"child": ends[0][0].split(".")[-1], "child_column": ends[0][1],
+                    "parent": ends[1][0].split(".")[-1], "parent_column": ends[1][1], "warning": warned}
+            accepted, why = admin_rule.judge(self.setup["database"], link)
+            asked = accepted and not warned and screens.LABEL["link_asks"] in doubt["why"]
+        else:
+            accepted, why, asked = known["accepted"], known["reason"], known.get("asked_only", False)
+        if accepted and asked:
+            row["asked_only"] = True
+        row["reference"] = reference
+        return accepted, why
 
     # ---- the normal user
     def session(self, password=None):
@@ -870,6 +1038,13 @@ def drive(database_entry, user, password, results, save, progress, fault, work, 
         setup["database"] = keyless
         if left["primary_keys"] or left["foreign_keys"] or left["indexes"] or not left["rows_equal"]:
             results.update(blocked="the copy has key declarations left or lost rows", outcome="test_fault")
+            save()
+            return False
+    if ai == "on":  # fetched and checked by the workflow before the protections; here only put in place
+        try:
+            results["ai_assets"] = ai_assets.place(user)
+        except OSError:
+            results.update(blocked=traceback.format_exc(), outcome="test_fault")
             save()
             return False
     app = App(user, password)

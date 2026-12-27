@@ -25,10 +25,14 @@ Manual start with these inputs:
   signs out; no questions.
 - `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
   nothing about the links; `yes` then presses Yes on links the data supports but the rule refuses for the page's
-  warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link.
+  warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link. With `ai` on, in any mode,
+  `learn` presses "Learn now" once before the open questions are answered and records what it changes; not by default.
 - `ai`: `off` (default) or `on`. The switch on the app's AI model page is set to this, saved and read back, with the
   model's name, size and state. If the page does not show the wanted state (for `on`: no model ready on the runner),
-  the job stops as a test fault before asking. Nothing is downloaded or simulated.
+  the job stops as a test fault before asking. For `on` the job fetches, before the protections and before any
+  decryption, the model file Qwen3-4B-Q4_K_M.gguf (about 2.5 GB, Apache-2.0) and the llama.cpp server b13269 (MIT),
+  each checked against a SHA-256 written in [runner/ai_assets.py](runner/ai_assets.py); the driver presses "Test and
+  use this AI" and waits for "Ready". The app's account stays without network. Nothing is simulated.
 - `repeat`: places in a job's list to ask again (for example `3,7`), for `main` and `supplement`. The result says it
   is a repeat and keeps the original item numbers; each run has its own artifact.
 - `commit`: the app commit, a full 40-character id, always from the same repository.
@@ -41,6 +45,8 @@ Table links: the runner accepts a link the app offers only if the app recommends
 and the data supports it (every filled child value exists in a filled, unique parent column), computed from its own
 copy of the data. See [runner/admin_rule.py](runner/admin_rule.py). A warning is a reason shown against the link, or
 a fold for links that only overlap or cannot be used.
+The sentence that the data does not prove a link, said alone under "Please decide", is an open question and not a
+warning: the data check decides, and a link accepted that way is marked `asked_only`.
 The links are read before the figure step and again after it; the decision is made on the second reading (only what
 the one click would confirm against the rule is refused before it). Every listed link is recorded with its state before
 and after, its reference on the page and `with_warning`; an entry the rule cannot be applied to (a hidden or composite
@@ -52,10 +58,19 @@ means never added up or averaged: the column is set to "use" (filter, group, cou
 that is not a number, has no entry and waits hidden for a choice is set to "use" too. A number without an entry keeps the app's proposal and is marked. No column of a withheld table is opened.
 The page's one button is used for what is recommended. No names or words are typed.
 
+Open questions: after the figure and confirm steps the administrator opens "This is what I understood" by the link the
+app offers and answers every question under "Please look at these first", folded ones too. Adding up a column: yes only
+if the list says so (`sum`, or `last` for "only the latest value"); for several columns in one question, only those are
+ticked. A price times a quantity: yes. Links: the rule above. Day and month: the page offers no answer; what the data
+shows is recorded. Other proposals: yes, unless they break the column list or concern a withheld table. Nothing is typed,
+and "Learn now" is not pressed. Recorded: `understood` (each question's cause, words, answer and clicks; questions left
+open; earlier choices changed by an answer) and the admin step `understood` with its own clicks.
+
 Fields beside the earlier ones:
 - per question (and per update stage) `reading_page`, when the app answers with its reading or readings: `choices`,
   `first_mark`, `none_of_these`, `seconds_to_choices`, and `followed` (every choice, each in a fresh conversation:
   `index`, `seconds` from click to answer, `outcome`, `evidence`, `answer`; a further question back is not clicked);
+- per column `folded_personal` (the app had folded it as possibly personal) and `opened`;
 - per admin step `ticks` (table boxes), `clicks` (all other clicks) and `typed`; `column_clicks` apart;
 - per answer `model_mark` and `model_used`, from the answer's own "answered with / without AI" line.
 
