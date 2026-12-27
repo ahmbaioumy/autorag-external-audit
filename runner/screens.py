@@ -165,7 +165,8 @@ class Screens:
         if self.journal is not None:
             label = self.locate(target).first.inner_text(timeout=15000).strip()
             self.journal.append("%s: %s" % (self.page.url[len(self.base):].split("?")[0], label[:80]))
-        self.locate(target).first.click(timeout=15000)
+        # a click also waits for the next page; a slow save is waited for as a person would
+        self.locate(target).first.click(timeout=60000)
         self.page.wait_for_load_state("load")
 
     def tick(self, box, wanted):
