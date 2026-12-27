@@ -107,6 +107,9 @@ def prove(browser, database):
     posts = {p["fields"]["key"]: p for p in seen["posts"]}
     of = lambda subject: [s for s in saved if s[1] == subject]
     fields = lambda key: set(posts.get(key, {}).get("fields", {}))
+    for row in record["answers"]:  # invented words only
+        print("  ", row["key"], row["given"], (row.get("error") or "").strip()[-600:], row.get("refused", "")[:100])
+    print("   posts", [(p["action"], p["fields"].get("key"), p["outcome"]) for p in seen["posts"]], repr(error))
     group = {"csrf_token", "generation", "key", "choice", "s_0", "s_1", "m_0", "m_1"}
     single = {"csrf_token", "generation", "key", "choice"}
 
