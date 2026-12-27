@@ -117,8 +117,7 @@ def column_choice(card, listed, withheld):
         return "use" if "use" in offered else "hidden"
     if listed is not None:
         return listed
-    if not card["number"] and not card["confirmed"] and selected == "hidden" and not card["personal"] \
-            and "use" in offered:
+    if not card["number"] and not card["confirmed"] and selected == "hidden" and "use" in offered:
         return "use"
     return selected
 

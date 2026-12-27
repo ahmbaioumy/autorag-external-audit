@@ -48,8 +48,7 @@ column) is left as the app proposes.
 Figures: the encrypted setup may hold, per database, a list written beforehand from the data alone: how a column is
 used and which date column counts for a table. `sum` and `avg` are set where the app proposes something else. `none`
 means never added up or averaged: the column is set to "use" (filter, group, count) where the page offers it. A column
-that is not a number, has no entry and waits hidden for a choice is set to "use" too (not one folded as possibly
-personal). A number without an entry keeps the app's proposal and is marked. No column of a withheld table is opened.
+that is not a number, has no entry and waits hidden for a choice is set to "use" too. A number without an entry keeps the app's proposal and is marked. No column of a withheld table is opened.
 The page's one button is used for what is recommended. No names or words are typed.
 
 Fields beside the earlier ones:

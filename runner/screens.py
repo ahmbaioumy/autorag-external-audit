@@ -52,7 +52,7 @@ LABEL = {
     "link_against": ("only the numbers overlap", "happen to fit", "could not be measured", "hidden because",
                      "does not prove", "not a simple link", "repeats", "not released"),
     "number_kinds": ("whole numbers", "numbers with decimals"),
-    "personal_fold": "hidden as possibly personal", "not_used": "Not used.",
+    "not_used": "Not used.",
     "none_of_these": "None of these", "reading_id": "PLAN-SAY", "answered": "Answered ",
     "model_ready": "Ready", "model_states": ("Not chosen", "Starting", "Ready", "Failed"),
     "confirmed": "Confirmed", "answer_service": "Answer service", "hidden_column": "a hidden column of ",
@@ -330,7 +330,6 @@ class Screens:
         for card in cards:
             card["confirmed"] = card["status"].strip().startswith(LABEL["confirmed"])
             card["number"] = any(kind in card["reason"].split(".")[0] for kind in LABEL["number_kinds"])
-            card["personal"] = LABEL["personal_fold"] in card["fold"]
             card["not_used"] = card["status"].strip().startswith(LABEL["not_used"])
         return cards
 
@@ -508,8 +507,7 @@ class Screens:
         buttons = article.locator(SEL["choice"])
         choices = buttons.all_inner_texts()
         message_ids = texts(".message-id code")
-        reading = bool(choices) and (LABEL["none_of_these"] in choices
-                                     or any(i.startswith(LABEL["reading_id"]) for i in message_ids))
+        reading = bool(choices) and any(i.startswith(LABEL["reading_id"]) for i in message_ids)
         mark = None
         if reading:
             mark = buttons.first.evaluate(READ_MARK)
@@ -539,6 +537,8 @@ class Screens:
         data = self.proposals()
         links = (self.read_links() or {}).get("links", [])
         columns = self.read_columns()
+        self.open("/admin/understood")  # what the app says it read: looked at, nothing is pressed
+        understood = self.page.locator("body").evaluate("b => b.textContent")
         self.open("/admin/users")
         form = self.locate("rights_form").filter(has=self.page.locator("input[name=role][value='%s']" % role))
         rights = {box.get_attribute("name")[len("r:"):]: box.is_checked()
@@ -547,7 +547,7 @@ class Screens:
         self.update_page()
         daily = self.locate("daily_time").input_value()
         return {"tables": tables, "sources_page": sources_page, "data": data, "rights": rights,
-                "users_page": users_page,
+                "users_page": users_page, "understood_page": understood,
                 "links": {"%s.%s > %s.%s%s" % (k["child"], k["child_column"], k["parent"], k["parent_column"],
                           "" if k["child_column"] and k["parent_column"] else " " + k["reference"][:12]):
                           k["state"] for k in links},
