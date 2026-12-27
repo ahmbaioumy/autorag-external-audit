@@ -105,23 +105,24 @@ def prove(browser, database):
     answers = {row["key"]: row for row in record["answers"]}
     saved = [tuple(s) for s in seen["saved"]]
     posts = {p["fields"]["key"]: p for p in seen["posts"]}
+    shop = [p["fields"] for p in seen["posts"] if p["fields"]["key"] == "sums|shop_sale"]
     of = lambda subject: [s for s in saved if s[1] == subject]
     fields = lambda key: set(posts.get(key, {}).get("fields", {}))
-    for row in record["answers"]:  # invented words only
-        print("  ", row["key"], row["given"], (row.get("error") or "").strip()[-600:], row.get("refused", "")[:100])
-    print("   posts", [(p["action"], p["fields"].get("key"), p["outcome"]) for p in seen["posts"]], repr(error))
     group = {"csrf_token", "generation", "key", "choice", "s_0", "s_1", "m_0", "m_1"}
     single = {"csrf_token", "generation", "key", "choice"}
 
     check("no error, nothing refused, every post saved",
-          error is None and len(seen["posts"]) == 7 and all(p["outcome"] == "saved" for p in seen["posts"]))
+          error is None and len(seen["posts"]) == 8 and all(p["outcome"] == "saved" for p in seen["posts"]))
     check("folded questions are answered too", any(a["folded"] and a["given"] for a in record["answers"]))
-    part = posts.get("sums|shop_sale", {}).get("fields", {})
+    part = shop[0] if shop else {}
     check("one Yes for several columns, only some ticked: fields",
           part.get("choice") == "yes" and set(part) in (group | {"t_0"}, group | {"t_1"}))
     check("one Yes for several columns, only some ticked: only the listed column is saved",
-          of("shop_sale.net_amount") == [("column", "shop_sale.net_amount", "sum")]
-          and not of("shop_sale.extra_charge"))
+          saved.count(("column", "shop_sale.net_amount", "sum")) == 1
+          and saved.index(("column", "shop_sale.net_amount", "sum")) < saved.index(of("shop_sale.extra_charge")[0]))
+    check("the column left unticked stays open and then gets None of these",
+          len(shop) == 2 and shop[1].get("choice") == "none" and shop[1].get("s_0") == "shop_sale.extra_charge"
+          and of("shop_sale.extra_charge") == [("column", "shop_sale.extra_charge", "use")])
     none = posts.get("sums|fee_row", {}).get("fields", {})
     check("None of these: fields", none.get("choice") == "none" and set(none) == group | {"t_0", "t_1"})
     check("None of these: both columns saved as not added up",
@@ -150,7 +151,7 @@ def prove(browser, database):
     lost = [a for a in record["answers"] if a.get("outcome") == "not answered, driver"]
     check("one failure: recorded with the page's words, the others answered",
           error is None and [a["key"] for a in lost] == ["kind|stock_row.colour"] and bool(lost[0]["page_words"])
-          and sum(a["given"] is not None for a in record["answers"]) == 6)
+          and sum(a["given"] is not None for a in record["answers"]) == 7)
 
     broken = ("kind|stock_row.colour", "tables|memo", "sums|sale_line.*price*qty")
     record, seen, counts, error = run(browser, database, broken=broken)
@@ -167,7 +168,7 @@ def prove(browser, database):
     learn = record.get("learn", {})
     check("learning not finished at the limit: recorded, the job goes on",
           error is None and learn.get("pressed") and learn.get("ended") is False and learn.get("timed_out")
-          and sum(a["given"] is not None for a in record["answers"]) == 7)
+          and sum(a["given"] is not None for a in record["answers"]) == 8)
     record, seen, counts, error = run(browser, database, case="learn", ai="on", mode="links")
     check("links mode: Learn now not pressed",
           error is None and "learn" not in record and not any(p["action"] == "learn" for p in seen["posts"]))
