@@ -36,7 +36,7 @@ on:
         description: sample only, extra practice steps (links mode - rebuild, yes, ask)
         default: ''
       cases:
-        description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash)
+        description: sample only, extra self-test cases (off-user, off-private, off-network, fault, bad-hash, paths)
         default: ''
 permissions:
   contents: read
@@ -90,7 +90,7 @@ jobs:
           rows = [{"n": n, "case": "normal", "args": ""} for n in range(1, count + 1)]
           known = {"off-user": "--disable user", "off-private": "--disable private",
                    "off-network": "--disable network", "fault": "--fault", "bad-hash": ""}
-          for case in cases:
+          for case in (c for c in cases if c != "paths"):  # paths is a job of its own
               # bad-hash is the fourth database of the sample: its source names a hash that does not match
               rows.append({"n": 4 if case == "bad-hash" else 1, "case": case, "args": known[case]})
           print("list=" + json.dumps(rows))
@@ -100,7 +100,7 @@ jobs:
     # the driver's answer paths against the app's own page code and handlers, with invented entries.
     # No secret, no encrypted input, nothing uploaded.
     needs: plan
-    if: inputs.mode == 'paths'
+    if: inputs.mode == 'paths' || inputs.set == 'sample' && contains(inputs.cases, 'paths')
     runs-on: windows-2025
     timeout-minutes: 40
     steps:

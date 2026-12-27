@@ -24,7 +24,7 @@ Manual start with these inputs:
   reads the links, takes the figure step as in `main`, reads all links again and decides on that second list, and
   signs out; no questions. `paths` drives no app: a job without any secret runs the app's own open-questions page code and
   handlers on invented entries, served on 127.0.0.1, and checks each answer path of the driver
-  ([tools/prove_paths.py](tools/prove_paths.py)).
+  ([tools/prove_paths.py](tools/prove_paths.py)). The case `paths` adds that job to another sample run.
 - `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
   nothing about the links; `yes` then presses Yes on links the data supports but the rule refuses for the page's
   warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link.
