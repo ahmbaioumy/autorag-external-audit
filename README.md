@@ -24,7 +24,8 @@ Manual start with these inputs:
   reads the links, takes the figure step as in `main`, reads all links again and decides on that second list, and
   signs out; no questions.
 - `extra`: practice only (`set` = `sample`, `links`): `rebuild` builds once more if confirming the columns changed
-  nothing about the links; `ask` creates a user with rights and asks a few invented questions that need a link.
+  nothing about the links; `yes` then presses Yes on links the data supports but the rule refuses for the page's
+  warning (the rule's judgment stays as recorded); `ask` creates a user with rights and asks a few invented questions that need a link.
 - `ai`: `off` (default) or `on`. The switch on the app's AI model page is set to this, saved and read back, with the
   model's name, size and state. If the page does not show the wanted state (for `on`: no model ready on the runner),
   the job stops as a test fault before asking. Nothing is downloaded or simulated.

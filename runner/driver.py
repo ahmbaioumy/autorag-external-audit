@@ -444,7 +444,18 @@ class Driver:
             seconds, said = ui.build()
             self.results["second_build"] = {"seconds": seconds, "said": said}
             self.decide_links(ui, "after_build")
+        if "yes" in self.extra:  # practice only: what a Yes would do on a link the rule refuses for its warning alone
+            self.say_yes(ui)
         return "%d links" % len(self.links)
+
+    def say_yes(self, ui):
+        """Sample input only. The rule's judgment stays as recorded; the Yes is noted apart."""
+        for reference, row in self.links.items():
+            if row.get("data_supports") and not row["accepted"] and row.get("group") == "doubtful":
+                row["practice_yes"] = ui.decide_link(reference, "accept")
+        _found, rows = self.read_stage(ui, "after_yes")
+        for link, _row in rows:
+            self.links[link["reference"]]["state_after"] = link["state"]
 
     # ---- the normal user
     def session(self, password=None):

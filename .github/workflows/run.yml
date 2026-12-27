@@ -78,8 +78,8 @@ jobs:
                          or not re.fullmatch("[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*", repeat)):
               stop("repeat takes places such as 3,7, for main or supplement")
           extra = os.environ["EXTRA"]
-          if extra and (part != "sample" or mode != "links" or not re.fullmatch("(rebuild|ask)(,(rebuild|ask))?", extra)):
-              stop("extra takes rebuild and ask, for the sample set in links mode")
+          if extra and (part != "sample" or mode != "links" or not re.fullmatch("(rebuild|yes|ask)(,(rebuild|yes|ask)){0,2}", extra)):
+              stop("extra takes rebuild, yes and ask, for the sample set in links mode")
           if part == "main" and cases:
               stop("self-test cases are for the sample set only")
           count = max(0, min(int(os.environ["JOBS"]), 20))
@@ -141,7 +141,11 @@ jobs:
           Check 6
           # the one page script the app needs: fixed address, hash kept here
           $asset = Join-Path $env:RUNNER_TEMP 'htmx.download'
-          Invoke-WebRequest -Uri 'https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js' -OutFile $asset
+          # the address can answer with a passing check page; try again, the hash decides
+          foreach ($try in 1..5) {
+            try { Invoke-WebRequest -Uri 'https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js' -OutFile $asset; break }
+            catch { if ($try -eq 5) { throw 'part 7 failed' }; Start-Sleep -Seconds (20 * $try) }
+          }
           if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne 'd6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717') { throw 'part 7 failed' }
           Move-Item -LiteralPath $asset C:\ar\app\autorag\ui\static\htmx.min.js -Force
           "part 7 ok"
